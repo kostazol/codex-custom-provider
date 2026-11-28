@@ -1,0 +1,12 @@
+{
+  "name": "custom-provider-local",
+  "interface": { "displayName": "Custom Provider" },
+  "plugins": [
+    {
+      "name": "custom-provider-limits",
+      "source": { "source": "local", "path": "./plugins/custom-provider-limits" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

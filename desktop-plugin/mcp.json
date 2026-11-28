@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "custom-provider-limits": {
+      "type": "stdio",
+      "command": "OpencodeEtProxy.exe",
+      "args": ["mcp-server"],
+      "cwd": "${PLUGIN_ROOT}",
+      "env": { "PATH": "${PLUGIN_ROOT}/bin" }
+    }
+  }
+}

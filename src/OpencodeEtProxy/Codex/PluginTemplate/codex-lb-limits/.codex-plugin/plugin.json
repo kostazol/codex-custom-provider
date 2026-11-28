@@ -1,0 +1,18 @@
+{
+  "name": "codex-lb-limits",
+  "version": "1.0.0",
+  "description": "Show current codex-lb API key usage and remaining limits on demand.",
+  "author": {
+    "name": "OpencodeEtProxy"
+  },
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "codex-lb limits",
+    "shortDescription": "Check used and remaining API key limits.",
+    "longDescription": "Runs one read-only usage request when invoked. No background service or project configuration.",
+    "developerName": "OpencodeEtProxy",
+    "category": "Productivity",
+    "capabilities": [],
+    "defaultPrompt": ["codex-lb-limits"]
+  }
+}

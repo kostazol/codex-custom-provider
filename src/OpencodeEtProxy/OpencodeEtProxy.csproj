@@ -1,0 +1,28 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>OpencodeEtProxy.Core</AssemblyName>
+    <RootNamespace>OpencodeEtProxy</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Tomlyn" Version="0.19.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="OpencodeEtProxy.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Codex/PluginTemplate/codex-lb-limits/.codex-plugin/plugin.json" LogicalName="OpencodeEtProxy.CodexPlugin.plugin.json" />
+    <EmbeddedResource Include="Codex/PluginTemplate/codex-lb-limits/skills/codex-lb-limits/SKILL.md" LogicalName="OpencodeEtProxy.CodexPlugin.SKILL.md" />
+    <EmbeddedResource Include="Codex/PluginTemplate/codex-lb-limits/scripts/limits.ps1" LogicalName="OpencodeEtProxy.CodexPlugin.limits.ps1" />
+    <EmbeddedResource Include="Codex/PluginTemplate/codex-lb-limits/hooks/hooks.json" LogicalName="OpencodeEtProxy.CodexPlugin.hooks.json" />
+    <EmbeddedResource Include="Codex/PluginTemplate/codex-lb-limits/hooks/usage-hook.ps1" LogicalName="OpencodeEtProxy.CodexPlugin.usage-hook.ps1" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Custom Provider Limits</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --surface: #ffffff;
+      --text: #202422;
+      --muted: #6d7570;
+      --border: #e6eae7;
+      --track: #eef1ef;
+      --accent: #168260;
+      --accent-soft: #edf7f2;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --surface: #202321;
+        --text: #f0f3f1;
+        --muted: #a3ada6;
+        --border: #3a413c;
+        --track: #343c36;
+        --accent: #65cba5;
+        --accent-soft: #283d32;
+      }
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --surface: #202321;
+      --text: #f0f3f1;
+      --muted: #a3ada6;
+      --border: #3a413c;
+      --track: #343c36;
+      --accent: #65cba5;
+      --accent-soft: #283d32;
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--color-background-primary, var(--surface)); color: var(--color-text-primary, var(--text)); }
+    button { font: inherit; }
+    [hidden] { display: none !important; }
+
+    .card { max-width: 640px; margin: 0 auto; padding: 24px; }
+    .header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    h1 { margin: 0; font-size: 20px; line-height: 1.3; font-weight: 650; letter-spacing: -0.4px; }
+    h2 { margin: 0; font-size: 13px; line-height: 1.5; font-weight: 600; }
+    p { margin: 0; }
+
+    .refresh {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      min-height: 36px;
+      padding: 7px 12px;
+      border: 1px solid var(--color-border-primary, var(--border));
+      border-radius: 9px;
+      color: inherit;
+      background: transparent;
+      font-size: 12px;
+      font-weight: 550;
+      cursor: pointer;
+    }
+
+    .refresh:hover { background: var(--accent-soft); }
+    .refresh:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .refresh:disabled { cursor: wait; opacity: 0.55; }
+    .refresh-icon { font-size: 18px; line-height: 1; }
+    .status { margin-top: 22px; font-size: 13px; line-height: 1.6; color: var(--color-text-secondary, var(--muted)); }
+    .status[data-error="true"] { color: var(--color-text-primary, var(--text)); }
+    .limits { margin-top: 24px; display: grid; gap: 22px; }
+    .limit + .limit { border-top: 1px solid var(--color-border-primary, var(--border)); padding-top: 22px; }
+    .limit-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+    .window, .model, .detail, .reset { color: var(--color-text-secondary, var(--muted)); font-size: 12px; line-height: 1.6; }
+    .window { text-align: right; }
+    .model { margin-top: 3px; overflow-wrap: anywhere; }
+    .remaining-row { margin-top: 14px; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+    .remaining { font-size: 27px; line-height: 1.2; font-weight: 600; letter-spacing: -0.7px; overflow-wrap: anywhere; }
+    .remaining-label { margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--color-text-secondary, var(--muted)); }
+    .percent { font-size: 14px; font-weight: 550; white-space: nowrap; }
+    .progress { height: 6px; border-radius: 10px; overflow: hidden; background: var(--track); }
+    .limit > .progress { margin-top: 12px; }
+    .progress-fill { height: 100%; background: var(--accent); border-radius: inherit; }
+    .progress[data-unknown="true"] { background: repeating-linear-gradient(135deg, var(--track), var(--track) 4px, transparent 4px, transparent 7px); border: 1px solid var(--color-border-primary, var(--border)); }
+    .limit-footer { margin-top: 9px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 3px 12px; }
+    .empty { font-size: 14px; line-height: 1.7; }
+    .footer { margin-top: 24px; color: var(--color-text-secondary, var(--muted)); font-size: 11px; line-height: 1.7; }
+
+    @media (max-width: 380px) {
+      .card { padding: 18px 16px; }
+      .header { gap: 8px; }
+      h1 { font-size: 19px; }
+      .refresh { padding: 7px 9px; }
+      .remaining { font-size: 24px; }
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .progress-fill { transition: width 180ms ease; }
+    }
+  </style>
+</head>
+<body>
+  <main class="card" aria-labelledby="title" aria-busy="true">
+    <header class="header">
+      <h1 id="title">Custom Provider Limits</h1>
+      <button id="refresh" class="refresh" type="button" disabled>
+        <span class="refresh-icon" aria-hidden="true">↻</span>
+        <span id="refresh-label">Обновить</span>
+      </button>
+    </header>
+    <p id="status" class="status" role="status" aria-live="polite">Загружаем лимиты…</p>
+    <div id="content" hidden></div>
+    <footer id="footer" class="footer" hidden>
+      <time id="fetched-at"></time>
+    </footer>
+  </main>
+  <script type="module">
+    <!-- CUSTOM_PROVIDER_LIMITS_APP_SCRIPT -->
+  </script>
+</body>
+</html>

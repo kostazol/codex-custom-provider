@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <Using Include="Xunit" />
+    <Using Include="System.IO" />
+    <Using Include="System.Net.Http" />
+    <ProjectReference Include="../../src/LunaDesktopSetup/LunaDesktopSetup.csproj" />
+    <Compile Include="../LunaDesktopSetup.Core.Tests/SetupTestEnvironment.cs" Link="Fixtures/SetupTestEnvironment.cs" />
+    <Compile Include="../LunaDesktopSetup.Core.Tests/TestDesktopLocator.cs" Link="Fixtures/TestDesktopLocator.cs" />
+    <Compile Include="../LunaDesktopSetup.Core.Tests/TestProcessChecker.cs" Link="Fixtures/TestProcessChecker.cs" />
+    <Compile Include="../LunaDesktopSetup.Core.Tests/TestProcessRunner.cs" Link="Fixtures/TestProcessRunner.cs" />
+    <Compile Include="../LunaDesktopSetup.Core.Tests/TestHttpHandler.cs" Link="Fixtures/TestHttpHandler.cs" />
+    <Compile Include="../LunaDesktopSetup.Core.Tests/TestTrayStartupRegistration.cs" Link="Fixtures/TestTrayStartupRegistration.cs" />
+    <Compile Include="../LunaDesktopSetup.Core.Tests/ProcessInvocation.cs" Link="Fixtures/ProcessInvocation.cs" />
+  </ItemGroup>
+</Project>

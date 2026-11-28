@@ -1,0 +1,3 @@
+namespace LunaDesktopSetup.Core;
+
+public sealed record DesktopSetupResult(bool Success, bool ProviderApplied, bool PrivateProfileApplied, bool PluginInstalled, bool ConnectionVerified, string Message);

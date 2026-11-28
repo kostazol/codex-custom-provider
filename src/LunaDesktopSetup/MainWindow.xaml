@@ -1,0 +1,185 @@
+<Window x:Class="LunaDesktopSetup.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="CodexCustomProvider" Width="1160" SizeToContent="Height"
+        MinWidth="930" MinHeight="700" WindowStartupLocation="CenterScreen"
+        Background="#111416" Foreground="#F1F3F2" FontFamily="Segoe UI" FontSize="14"
+        Loaded="Window_Loaded" Activated="Window_Activated" Closing="Window_Closing" Closed="Window_Closed">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Muted" Color="#A9B3B0" />
+    <SolidColorBrush x:Key="Accent" Color="#7BDEBB" />
+    <Style TargetType="TextBlock">
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style x:Key="MutedText" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource Muted}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="LineHeight" Value="20" />
+    </Style>
+    <Style x:Key="Card" TargetType="Border">
+      <Setter Property="Background" Value="#1B2022" />
+      <Setter Property="BorderBrush" Value="#30393B" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="14" />
+      <Setter Property="Padding" Value="24" />
+    </Style>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="#2A3335" />
+      <Setter Property="Foreground" Value="#F1F3F2" />
+      <Setter Property="BorderBrush" Value="#465250" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Padding" Value="15,10" />
+      <Setter Property="MinHeight" Value="40" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="ButtonBorder" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ButtonBorder" Property="Opacity" Value="0.82" /></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="ButtonBorder" Property="Opacity" Value="0.65" /></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="ButtonBorder" Property="Opacity" Value="0.4" /><Setter Property="Cursor" Value="Arrow" /></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="{StaticResource Accent}" />
+      <Setter Property="Foreground" Value="#10271E" />
+      <Setter Property="BorderBrush" Value="{StaticResource Accent}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style TargetType="TextBox">
+      <Setter Property="Background" Value="#111719" />
+      <Setter Property="Foreground" Value="#F1F3F2" />
+      <Setter Property="BorderBrush" Value="#50615D" />
+      <Setter Property="CaretBrush" Value="{StaticResource Accent}" />
+      <Setter Property="SelectionBrush" Value="#35684F" />
+      <Setter Property="Padding" Value="12,10" />
+      <Setter Property="FontSize" Value="15" />
+      <Setter Property="MinHeight" Value="42" />
+    </Style>
+    <Style TargetType="PasswordBox">
+      <Setter Property="Background" Value="#111719" />
+      <Setter Property="Foreground" Value="#F1F3F2" />
+      <Setter Property="BorderBrush" Value="#50615D" />
+      <Setter Property="CaretBrush" Value="{StaticResource Accent}" />
+      <Setter Property="Padding" Value="12,10" />
+      <Setter Property="FontSize" Value="15" />
+      <Setter Property="MinHeight" Value="42" />
+    </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="Foreground" Value="#F1F3F2" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+  </Window.Resources>
+  <Grid Margin="32,26">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+    <StackPanel Margin="0,0,0,16">
+      <TextBlock Text="CodexCustomProvider" FontSize="27" FontWeight="SemiBold" />
+      <TextBlock Text="Настройка провайдера Codex и просмотр лимитов" Style="{StaticResource MutedText}" Margin="0,5,0,0" />
+    </StackPanel>
+    <Border Grid.Row="1" Style="{StaticResource Card}" Padding="20,15" Margin="0,0,0,18">
+      <DockPanel>
+        <Button x:Name="GetDesktopButton" DockPanel.Dock="Right" Content="Скачать ChatGPT Desktop" Click="GetDesktop_Click" Visibility="Collapsed" Margin="18,0,0,0" />
+        <StackPanel>
+          <TextBlock x:Name="DesktopStatus" Text="Проверяем установленный ChatGPT Desktop…" FontWeight="SemiBold" AutomationProperties.AutomationId="DesktopStatus" />
+          <TextBlock x:Name="LifecycleStatus" Style="{StaticResource MutedText}" Margin="0,4,0,0" />
+        </StackPanel>
+      </DockPanel>
+    </Border>
+    <ScrollViewer x:Name="SettingsScrollViewer" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="1.6*" /><ColumnDefinition Width="18" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+        <Border Grid.Column="0" Style="{StaticResource Card}" VerticalAlignment="Top">
+          <StackPanel>
+            <TextBlock x:Name="ProviderHeading" Text="Пользовательский провайдер" FontSize="19" FontWeight="SemiBold" AutomationProperties.AutomationId="ProviderHeading" />
+            <TextBlock x:Name="ProviderStatus" Style="{StaticResource MutedText}" Margin="0,7,0,22" AutomationProperties.AutomationId="ProviderStatus" />
+            <Label Target="ServerAddress" Content="Адрес сервера" Foreground="#F1F3F2" Padding="0" Margin="0,0,0,8" />
+            <TextBox x:Name="ServerAddress" TextChanged="Settings_Changed" AutomationProperties.AutomationId="ServerAddress" />
+            <TextBlock x:Name="SavedAddress" Style="{StaticResource MutedText}" Margin="0,8,0,0" Visibility="Collapsed" AutomationProperties.AutomationId="SavedAddress" />
+            <TextBlock Text="API-ключ" Margin="0,18,0,7" />
+            <TextBlock x:Name="KeyCredentialStatus" Style="{StaticResource MutedText}" Margin="0,0,0,9" AutomationProperties.AutomationId="KeyCredentialStatus" />
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+              <DockPanel x:Name="SavedKeyRow" Visibility="Collapsed">
+                <Button x:Name="ReplaceKeyButton" Content="Заменить ключ" HorizontalAlignment="Left" Click="ReplaceKey_Click" />
+              </DockPanel>
+              <StackPanel x:Name="KeyEditor">
+                <PasswordBox x:Name="ApiKeyInput" PasswordChanged="Settings_Changed" AutomationProperties.Name="API-ключ провайдера" AutomationProperties.AutomationId="ApiKey" />
+                <Button x:Name="KeepSavedKeyButton" Content="Оставить сохранённый ключ" HorizontalAlignment="Left" Margin="0,8,0,0" Click="KeepSavedKey_Click" Visibility="Collapsed" />
+              </StackPanel>
+              <Button x:Name="SaveKeyButton" Grid.Column="1" Content="Сохранить ключ" Click="SaveKey_Click" VerticalAlignment="Top" Margin="12,0,0,0" Visibility="Collapsed" ToolTip="Сохранить новый ключ для указанного сервера." AutomationProperties.AutomationId="SaveKey" />
+            </Grid>
+            <Grid Margin="0,25,0,0">
+              <Grid.Resources>
+                <DataTemplate x:Key="ActionButtonContent">
+                  <TextBlock Text="{Binding}" TextWrapping="Wrap" TextAlignment="Center" />
+                </DataTemplate>
+              </Grid.Resources>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+              <Button x:Name="VerifyButton" Content="Проверить подключение" ContentTemplate="{StaticResource ActionButtonContent}" Click="Verify_Click" Margin="0,0,8,0" AutomationProperties.AutomationId="VerifyConnection" />
+              <Button x:Name="ApplyButton" Grid.Column="1" Content="Установить провайдера" ContentTemplate="{StaticResource ActionButtonContent}" Style="{StaticResource PrimaryButton}" Click="Apply_Click" Margin="0,0,8,0" ToolTipService.ShowOnDisabled="True" AutomationProperties.AutomationId="ApplyConnection" />
+              <Button x:Name="CancelChangesButton" Grid.Column="2" Content="Отменить изменения" ContentTemplate="{StaticResource ActionButtonContent}" Click="CancelChanges_Click" ToolTipService.ShowOnDisabled="True" AutomationProperties.AutomationId="CancelChanges" />
+            </Grid>
+            <Button x:Name="ToggleProviderButton" Content="Отключить провайдера" Click="ToggleProvider_Click" HorizontalAlignment="Left" Margin="0,14,0,0" Visibility="Collapsed" ToolTipService.ShowOnDisabled="True" AutomationProperties.AutomationId="ToggleProvider" />
+          </StackPanel>
+        </Border>
+        <StackPanel Grid.Column="2" VerticalAlignment="Top">
+        <Border Style="{StaticResource Card}">
+          <StackPanel>
+            <TextBlock x:Name="PluginHeading" Text="Плагин Custom Provider Limits" FontSize="19" FontWeight="SemiBold" AutomationProperties.AutomationId="PluginHeading" />
+            <TextBlock x:Name="PluginStatus" Text="Проверяем установку…" FontWeight="SemiBold" Margin="0,20,0,0" AutomationProperties.AutomationId="PluginStatus" />
+            <TextBlock x:Name="AvailablePluginVersion" Style="{StaticResource MutedText}" Margin="0,7,0,0" Visibility="Collapsed" AutomationProperties.AutomationId="AvailablePluginVersion" />
+            <CheckBox x:Name="InstallPluginOption" IsChecked="True" Margin="0,20,0,0" Checked="Settings_Changed" Unchecked="Settings_Changed" AutomationProperties.AutomationId="InstallPluginOption">
+              <TextBlock Text="Установить вместе с провайдером" TextWrapping="Wrap" Margin="6,0,0,0" MaxWidth="220" />
+            </CheckBox>
+            <WrapPanel Margin="0,19,0,0">
+              <Button x:Name="InstallPluginButton" Content="Установить плагин" Margin="0,0,8,8" Click="InstallPlugin_Click" AutomationProperties.AutomationId="InstallPlugin" />
+              <Button x:Name="RemovePluginButton" Content="Удалить плагин" Margin="0,0,0,8" Click="RemovePlugin_Click" ToolTip="Удалить плагин лимитов с сохранением ключа и настроек провайдера." ToolTipService.ShowOnDisabled="True" AutomationProperties.AutomationId="RemovePlugin" />
+            </WrapPanel>
+          </StackPanel>
+        </Border>
+        <Border Style="{StaticResource Card}" Margin="0,18,0,0">
+          <StackPanel>
+            <TextBlock Text="Индикатор лимитов в трее" FontSize="19" FontWeight="SemiBold" />
+            <TextBlock x:Name="TrayStatus" FontWeight="SemiBold" Margin="0,20,0,0" AutomationProperties.AutomationId="TrayStatus" />
+            <CheckBox x:Name="TrayAutoStartOption" IsChecked="False" Content="Автозапуск" Margin="0,18,0,0" Checked="TrayAutoStart_Changed" Unchecked="TrayAutoStart_Changed" AutomationProperties.AutomationId="TrayAutoStart" />
+            <CheckBox x:Name="InstallTrayOption" IsChecked="True" Margin="0,18,0,0" Checked="Settings_Changed" Unchecked="Settings_Changed" AutomationProperties.AutomationId="InstallTrayOption">
+              <TextBlock Text="Установить вместе с провайдером" TextWrapping="Wrap" Margin="6,0,0,0" MaxWidth="220" />
+            </CheckBox>
+            <WrapPanel Margin="0,19,0,0">
+              <Button x:Name="InstallTrayButton" Content="Установить индикатор" Click="InstallTray_Click" Margin="0,0,8,8" ToolTipService.ShowOnDisabled="True" AutomationProperties.AutomationId="InstallTray" />
+              <Button x:Name="StartTrayButton" Content="Запустить индикатор" Click="StartTray_Click" Margin="0,0,8,8" ToolTipService.ShowOnDisabled="True" AutomationProperties.AutomationId="StartLimitsTray" />
+              <Button x:Name="RemoveTrayButton" Content="Удалить индикатор" Click="RemoveTray_Click" Margin="0,0,0,8" ToolTipService.ShowOnDisabled="True" AutomationProperties.AutomationId="RemoveTray" />
+            </WrapPanel>
+          </StackPanel>
+        </Border>
+        </StackPanel>
+      </Grid>
+    </ScrollViewer>
+    <Border x:Name="ActionsFooter" Grid.Row="3" BorderBrush="#30393B" BorderThickness="0,1,0,0" Margin="0,20,0,0" Padding="0,16,0,0">
+      <Grid MinHeight="40">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock x:Name="OperationStatus" Style="{StaticResource MutedText}" MinHeight="20" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Visibility="Hidden" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.AutomationId="OperationStatus" />
+          <ProgressBar x:Name="OperationProgress" IsIndeterminate="True" Height="3" Margin="0,8,0,0" Foreground="{StaticResource Accent}" Background="#2C3733" Visibility="Hidden" />
+        </StackPanel>
+        <Button x:Name="ResetSettingsButton" Grid.Column="1" Content="Полная очистка и выход" Click="ResetSettings_Click" VerticalAlignment="Top" Margin="18,0,0,0" Foreground="#F9B98A" Visibility="Collapsed" ToolTipService.ShowOnDisabled="True" AutomationProperties.AutomationId="ResetSettings" />
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

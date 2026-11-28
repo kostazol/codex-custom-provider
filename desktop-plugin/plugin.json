@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "custom-provider-limits",
+  "version": "0.4.5",
+  "description": "Лимиты пользовательского провайдера и время их сброса в ChatGPT Desktop.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Custom Provider Limits",
+        "shortDescription": "Остаток квоты вашего ключа провайдера",
+        "composerIcon": "./assets/icon.svg",
+        "logo": "./assets/icon.svg"
+      }
+    }
+  }
+}

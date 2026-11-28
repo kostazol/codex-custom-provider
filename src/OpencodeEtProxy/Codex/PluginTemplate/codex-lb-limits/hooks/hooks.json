@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh -NoProfile -NonInteractive -File \"${PLUGIN_ROOT}/hooks/usage-hook.ps1\"",
+            "commandWindows": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand __ENCODED_WINDOWS_COMMAND__",
+            "timeout": 30,
+            "statusMessage": "Проверяем лимит"
+          }
+        ]
+      }
+    ]
+  }
+}

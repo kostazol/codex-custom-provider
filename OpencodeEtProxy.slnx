@@ -1,0 +1,13 @@
+﻿<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/OpencodeEtProxy/OpencodeEtProxy.csproj" />
+    <Project Path="src/LunaUsageWorker/LunaUsageWorker.csproj" />
+    <Project Path="src/LunaDesktopSetup.Core/LunaDesktopSetup.Core.csproj" />
+    <Project Path="src/LunaDesktopSetup/LunaDesktopSetup.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OpencodeEtProxy.Tests/OpencodeEtProxy.Tests.csproj" />
+    <Project Path="tests/LunaDesktopSetup.Core.Tests/LunaDesktopSetup.Core.Tests.csproj" />
+    <Project Path="tests/LunaDesktopSetup.Tests/LunaDesktopSetup.Tests.csproj" />
+  </Folder>
+</Solution>

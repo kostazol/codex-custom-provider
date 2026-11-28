@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>CodexCustomProvider</AssemblyName>
+    <RootNamespace>LunaDesktopSetup</RootNamespace>
+    <Version>1.6.6</Version>
+    <Product>CodexCustomProvider</Product>
+    <Description>Настройка пользовательского провайдера и плагина личных лимитов</Description>
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>false</SelfContained>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <ProjectReference Include="../LunaDesktopSetup.Core/LunaDesktopSetup.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SetupPayloadPath)' != ''">
+    <EmbeddedResource Include="$(SetupPayloadPath)" LogicalName="LunaDesktopSetup.Payload.zip" />
+  </ItemGroup>
+</Project>

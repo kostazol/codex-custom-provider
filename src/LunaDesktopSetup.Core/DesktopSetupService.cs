@@ -1,0 +1,970 @@
+using System.Net;
+using OpencodeEtProxy.Codex;
+using OpencodeEtProxy.CodexLb;
+using OpencodeEtProxy.Processes;
+using Tomlyn;
+using Tomlyn.Model;
+
+namespace LunaDesktopSetup.Core;
+
+public sealed class DesktopSetupService
+{
+    private readonly DesktopSetupPaths paths;
+    private readonly IDesktopLocator desktopLocator;
+    private readonly ICodexProcessChecker processChecker;
+    private readonly CodexLbClient codexLbClient;
+    private readonly LunaPrivateProfile privateProfile;
+    private readonly LunaPluginPackage pluginPackage;
+    private readonly IProcessRunner processRunner;
+    private readonly DesktopLifecycleJournal lifecycleJournal;
+    private readonly ProviderLimitsTrayInstallation providerLimitsTrayInstallation;
+    private readonly Func<string> applicationSource;
+    private readonly SemaphoreSlim mutation = new(1, 1);
+    private readonly CodexEnvEditor codexEnvEditor = new();
+
+    public DesktopSetupService(DesktopSetupPaths paths, IDesktopLocator desktopLocator, ICodexProcessChecker processChecker, IProcessRunner processRunner, CodexLbClient codexLbClient, Func<Stream> openPayload) : this(paths, desktopLocator, processChecker, processRunner, codexLbClient, openPayload, new WindowsProviderLimitsTrayStartup(), () => Environment.ProcessPath ?? string.Empty)
+    {
+    }
+
+    public DesktopSetupService(DesktopSetupPaths paths, IDesktopLocator desktopLocator, ICodexProcessChecker processChecker, IProcessRunner processRunner, CodexLbClient codexLbClient, Func<Stream> openPayload, IProviderLimitsTrayStartup providerLimitsTrayStartup, Func<string> applicationSource)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentNullException.ThrowIfNull(desktopLocator);
+        ArgumentNullException.ThrowIfNull(processChecker);
+        ArgumentNullException.ThrowIfNull(processRunner);
+        ArgumentNullException.ThrowIfNull(codexLbClient);
+        ArgumentNullException.ThrowIfNull(openPayload);
+        ArgumentNullException.ThrowIfNull(providerLimitsTrayStartup);
+        ArgumentNullException.ThrowIfNull(applicationSource);
+        this.paths = paths with
+        {
+            CodexHome = Path.GetFullPath(paths.CodexHome),
+            PrivateProfileHome = Path.GetFullPath(paths.PrivateProfileHome),
+            PackageRoot = Path.GetFullPath(paths.PackageRoot),
+            WorkingDirectory = Path.GetFullPath(paths.WorkingDirectory),
+            UserProfile = Path.GetFullPath(paths.UserProfile)
+        };
+        if (string.Equals(this.paths.CodexHome, this.paths.PrivateProfileHome, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Основной и отдельный профили должны находиться в разных каталогах.", nameof(paths));
+        }
+
+        this.desktopLocator = desktopLocator;
+        this.processChecker = processChecker;
+        this.codexLbClient = codexLbClient;
+        this.processRunner = processRunner;
+        privateProfile = new LunaPrivateProfile(this.paths.PrivateProfileHome, Path.Combine(this.paths.WorkingDirectory, "recovery", "private-profile.json"));
+        pluginPackage = new LunaPluginPackage(this.paths, processRunner, openPayload);
+        lifecycleJournal = new DesktopLifecycleJournal(this.paths);
+        providerLimitsTrayInstallation = new ProviderLimitsTrayInstallation(this.paths, providerLimitsTrayStartup);
+        this.applicationSource = applicationSource;
+    }
+
+
+    public static DesktopSetupService Create(Func<Stream> openPayload)
+    {
+        var processRunner = new SystemProcessRunner();
+        var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        return new DesktopSetupService(DesktopSetupPaths.FromCurrentUser(), new WindowsDesktopLocator(processRunner), new CodexProcessChecker(), processRunner, new CodexLbClient(httpClient), openPayload);
+    }
+
+    public async Task<DesktopSetupState> DetectAsync(CancellationToken cancellationToken)
+    {
+        var messages = new List<string>();
+        DesktopInstallation? desktop = null;
+        try
+        {
+            desktop = await desktopLocator.LocateAsync(cancellationToken);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            messages.Add("Не удалось проверить установку Desktop. Проверьте доступ к установленному приложению Windows.");
+        }
+
+        if (desktop is null)
+        {
+            messages.Add("ChatGPT Desktop не найден. Установите приложение для Windows и повторите нужное действие.");
+        }
+
+        ProviderSetupState provider;
+        try
+        {
+            provider = ReadProvider();
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            provider = new ProviderSetupState(null, false, false, false) { StatusKnown = false };
+            messages.Add("Не удалось прочитать настройки провайдера. Проверьте доступ к папке настроек или обратитесь за помощью.");
+        }
+
+        PrivateProfileSetupState profile;
+        try
+        {
+            profile = privateProfile.ReadState();
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            profile = new PrivateProfileSetupState(null, false, Directory.Exists(paths.PrivateProfileHome));
+            messages.Add("Настройки просмотра лимитов недоступны или изменены вручную. Обратитесь за помощью перед повторной настройкой.");
+        }
+
+        string? availableVersion = null;
+        try
+        {
+            availableVersion = pluginPackage.ReadVersion();
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            messages.Add("Встроенный пакет лимитов недоступен. Загрузите приложение настройки повторно.");
+        }
+
+        var installedVersion = ReadInstalledVersion();
+        try
+        {
+            pluginPackage.ValidateExistingSource();
+        }
+        catch
+        {
+            messages.Add("Не удалось проверить установленный плагин лимитов. Обратитесь за помощью перед его обновлением.");
+        }
+
+        if (privateProfile.HasPendingRecovery || pluginPackage.HasPendingRecovery)
+        {
+            messages.Add("Предыдущее сохранение настроек просмотра лимитов не завершено. Проверьте сохранённые данные перед повторной настройкой.");
+        }
+
+        if (lifecycleJournal.Exists)
+        {
+            messages.Add("Предыдущее действие настройки не завершено. Повторите соответствующее действие.");
+        }
+
+        TraySetupState tray;
+        try
+        {
+            tray = providerLimitsTrayInstallation.ReadState(applicationSource());
+        }
+        catch
+        {
+            tray = new TraySetupState(false, false, false, false) { StatusKnown = false };
+            messages.Add("Не удалось проверить индикатор лимитов. Проверьте его установку перед изменением настроек.");
+        }
+
+        return new DesktopSetupState(desktop, paths.CodexHome, provider, profile, new PluginSetupState(installedVersion is not null, installedVersion, availableVersion), IsDesktopRunning(), messages.Count == 0 ? string.Empty : string.Join(" ", messages))
+        {
+            Tray = tray,
+            HasCustomSetup = HasCustomSetup(provider, profile) || tray.IsInstalled || tray.IsRunning,
+            HasSavedKey = provider.HasSavedKey || profile.HasSavedKey,
+            HasLimitsPlugin = HasLimitsPlugin(),
+            IsNativeProviderActive = provider.StatusKnown && IsNativeProviderActive(),
+            HasPendingNativeSelection = HasPendingNativeSelection()
+        };
+    }
+
+    public async Task<DesktopSetupResult> VerifyAsync(DesktopSetupRequest request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var connection = ParseConnection(request);
+            var apiKey = ResolveKey(request);
+            await VerifyConnectionAsync(connection, apiKey, cancellationToken);
+            return new DesktopSetupResult(true, false, false, false, true, "Подключение проверено. Сервер принимает ключ и возвращает лимиты.");
+        }
+        catch (Exception error)
+        {
+            return new DesktopSetupResult(false, false, false, false, false, DescribeError(error));
+        }
+    }
+
+    public Task<DesktopSetupResult> ApplyAsync(DesktopSetupRequest request, CancellationToken cancellationToken)
+    {
+        return MutateAsync(request, true, cancellationToken);
+    }
+
+    public Task<DesktopSetupResult> InstallPluginAsync(DesktopSetupRequest request, CancellationToken cancellationToken)
+    {
+        return MutateAsync(request, false, cancellationToken);
+    }
+
+    public Task<DesktopSetupResult> SaveKeyAsync(DesktopSetupRequest request, CancellationToken cancellationToken)
+    {
+        return ChangeLifecycleAsync(DesktopLifecycleAction.SaveKey, request, cancellationToken);
+    }
+
+    public Task<DesktopSetupResult> RemovePluginAsync(CancellationToken cancellationToken)
+    {
+        return ChangeLifecycleAsync(DesktopLifecycleAction.RemovePlugin, null, cancellationToken);
+    }
+
+    public Task<DesktopSetupResult> UseOpenAiAsync(CancellationToken cancellationToken)
+    {
+        return ChangeLifecycleAsync(DesktopLifecycleAction.UseOpenAi, null, cancellationToken);
+    }
+
+    public Task<DesktopSetupResult> EnableProviderAsync(CancellationToken cancellationToken)
+    {
+        return ChangeLifecycleAsync(DesktopLifecycleAction.EnableProvider, null, cancellationToken);
+    }
+
+    public Task<DesktopSetupResult> ResetAsync(CancellationToken cancellationToken)
+    {
+        return ChangeLifecycleAsync(DesktopLifecycleAction.FullCleanup, null, cancellationToken);
+    }
+
+    public Task<DesktopSetupResult> InstallTrayAsync(bool autoStart, CancellationToken cancellationToken)
+    {
+        return ChangeTrayAsync(async () =>
+        {
+            if (!ReadProvider().HasSavedKey && !privateProfile.ReadState().HasSavedKey)
+            {
+                throw new DesktopSetupException("Сначала сохраните ключ провайдера, затем установите индикатор.");
+            }
+
+            await providerLimitsTrayInstallation.InstallAsync(applicationSource(), autoStart, cancellationToken);
+        }, "Индикатор лимитов установлен.", cancellationToken);
+    }
+
+    public Task<DesktopSetupResult> SetTrayAutoStartAsync(bool enabled, CancellationToken cancellationToken)
+    {
+        return ChangeTrayAsync(() =>
+        {
+            providerLimitsTrayInstallation.SetAutoStart(enabled);
+            return Task.CompletedTask;
+        }, enabled ? "Автозапуск индикатора включён." : "Автозапуск индикатора отключён.", cancellationToken);
+    }
+
+    public Task<DesktopSetupResult> RemoveTrayAsync(CancellationToken cancellationToken)
+    {
+        return ChangeTrayAsync(() => providerLimitsTrayInstallation.RemoveAsync(cancellationToken), "Индикатор лимитов удалён.", cancellationToken);
+    }
+
+    private async Task<DesktopSetupResult> ChangeTrayAsync(Func<Task> operation, string message, CancellationToken cancellationToken)
+    {
+        if (!await mutation.WaitAsync(0, cancellationToken))
+        {
+            return new DesktopSetupResult(false, false, false, false, false, "Другая операция настройки ещё выполняется. Дождитесь её завершения.");
+        }
+
+        try
+        {
+            LunaPrivateProfile.RejectLinks(paths.WorkingDirectory);
+            Directory.CreateDirectory(paths.WorkingDirectory);
+            await using var operationLock = AcquireLock();
+            if (lifecycleJournal.Exists && lifecycleJournal.Read().Action is DesktopLifecycleAction.FullCleanup or DesktopLifecycleAction.LegacyReset)
+            {
+                throw new DesktopSetupException("Завершите полную очистку перед изменением индикатора.");
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            await operation();
+            return new DesktopSetupResult(true, false, false, false, false, message);
+        }
+        catch (Exception error)
+        {
+            return new DesktopSetupResult(false, false, false, false, false, DescribeError(error));
+        }
+        finally
+        {
+            mutation.Release();
+        }
+    }
+
+    private async Task<DesktopSetupResult> ChangeLifecycleAsync(DesktopLifecycleAction action, DesktopSetupRequest? request, CancellationToken cancellationToken)
+    {
+        var profileApplied = false;
+        var verified = false;
+        if (!await mutation.WaitAsync(0, cancellationToken))
+        {
+            return new DesktopSetupResult(false, false, false, false, false, "Другая операция настройки ещё выполняется. Дождитесь её завершения.");
+        }
+
+        try
+        {
+            if (action == DesktopLifecycleAction.RemovePlugin && IsDesktopRunning())
+            {
+                return await RemoveLivePluginAsync(cancellationToken);
+            }
+
+            EnsureDesktopClosedForLifecycle(action);
+            var desktop = await desktopLocator.LocateAsync(cancellationToken);
+            LunaPrivateProfile.RejectLinks(paths.WorkingDirectory);
+            Directory.CreateDirectory(paths.WorkingDirectory);
+            await using var operationLock = AcquireLock();
+            EnsureDesktopClosedForLifecycle(action);
+            await CompletePendingAsync(desktop, cancellationToken);
+            pluginPackage.CleanupUnusedPackages();
+            if (action == DesktopLifecycleAction.FullCleanup && desktop is null)
+            {
+                throw new DesktopSetupException("Для полной очистки требуется ChatGPT Desktop. Установите приложение и повторите действие.");
+            }
+
+            if (action == DesktopLifecycleAction.SaveKey)
+            {
+                var connection = ParseConnection(request!);
+                var apiKey = ResolveKey(request!);
+                privateProfile.Validate();
+                var provider = ReadProvider();
+                var syncProviderKey = provider.IsConfigured && SameEndpoint(provider.BaseUrl, connection.BaseUri.AbsoluteUri);
+                ValidateMainTargets();
+                await VerifyConnectionAsync(connection, apiKey, cancellationToken);
+                verified = true;
+                EnsureDesktopClosedForLifecycle(action);
+                lifecycleJournal.Begin(action, syncProviderKey);
+                privateProfile.Save(connection.BaseUri.AbsoluteUri.TrimEnd('/'), apiKey);
+                profileApplied = true;
+                lifecycleJournal.MarkKeyCommitted();
+            }
+            else
+            {
+                if (action == DesktopLifecycleAction.EnableProvider)
+                {
+                    var provider = ReadProvider();
+                    if (!provider.IsConfigured || !provider.HasSavedKey)
+                    {
+                        throw new DesktopSetupException("Сначала сохраните адрес и ключ пользовательского провайдера.");
+                    }
+
+                    new CodexConfigEditor().ActivateProvider(File.ReadAllText(Path.Combine(paths.CodexHome, "config.toml")));
+                }
+
+                lifecycleJournal.Begin(action, false);
+            }
+
+            await CompletePendingAsync(desktop, cancellationToken);
+            var message = action switch
+            {
+                DesktopLifecycleAction.SaveKey => "Ключ сохранён для указанного сервера.",
+                DesktopLifecycleAction.RemovePlugin => "Плагин лимитов удалён.",
+                DesktopLifecycleAction.UseOpenAi => "Пользовательский провайдер отключён. Используется штатный OpenAI. Адрес и ключ сохранены.",
+                DesktopLifecycleAction.EnableProvider => "Пользовательский провайдер включён. Используются сохранённые адрес и ключ.",
+                _ => "Полная очистка завершена. Включён штатный провайдер OpenAI, выполнен выход из аккаунта Desktop."
+            };
+            return new DesktopSetupResult(true, false, profileApplied, false, verified, message);
+        }
+        catch (Exception error)
+        {
+            var message = profileApplied ? "Ключ сохранён для указанного сервера. Завершение операции не удалось. Повторите сохранение ключа. " + DescribeError(error) : DescribeError(error);
+            return new DesktopSetupResult(false, false, profileApplied, false, verified, message);
+        }
+        finally
+        {
+            mutation.Release();
+        }
+    }
+
+    private async Task<DesktopSetupResult> MutateAsync(DesktopSetupRequest request, bool applyProvider, CancellationToken cancellationToken)
+    {
+        var providerApplied = false;
+        var profileApplied = false;
+        var pluginInstalled = false;
+        var verified = false;
+        if (!await mutation.WaitAsync(0, cancellationToken))
+        {
+            return new DesktopSetupResult(false, false, false, false, false, "Другая операция настройки ещё выполняется. Дождитесь её завершения.");
+        }
+
+        try
+        {
+            if (!applyProvider && IsDesktopRunning())
+            {
+                return await InstallLivePluginAsync(request, cancellationToken);
+            }
+
+            EnsureDesktopClosed(applyProvider);
+            var desktop = await desktopLocator.LocateAsync(cancellationToken) ?? throw new DesktopSetupException("ChatGPT Desktop не найден. Установите приложение для Windows и повторите настройку.");
+            var connection = ParseConnection(request);
+            LunaPrivateProfile.RejectLinks(paths.WorkingDirectory);
+            Directory.CreateDirectory(paths.WorkingDirectory);
+            await using var operationLock = AcquireLock();
+            EnsureDesktopClosed(applyProvider);
+            if (lifecycleJournal.Exists)
+            {
+                await CompletePendingAsync(desktop, cancellationToken);
+            }
+
+            pluginPackage.RecoverPending();
+            pluginPackage.CleanupUnusedPackages();
+            var apiKey = ResolveKey(request);
+            await VerifyConnectionAsync(connection, apiKey, cancellationToken);
+            verified = true;
+            var installPlugin = !applyProvider || request.InstallPlugin;
+            var syncProfile = installPlugin || (applyProvider && request.InstallTray) || Directory.Exists(paths.PrivateProfileHome);
+            if (syncProfile)
+            {
+                privateProfile.Validate();
+            }
+
+            if (installPlugin)
+            {
+                pluginPackage.ReadVersion();
+                pluginPackage.ValidateExistingSource();
+            }
+
+            EnsureDesktopClosed(applyProvider);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (applyProvider)
+            {
+                new CodexConfigurator(null, null, processChecker).Configure(paths.CodexHome, connection.CodexBaseUri, apiKey, null, null, request.ActivateProvider);
+                providerApplied = true;
+            }
+
+            if (syncProfile)
+            {
+                privateProfile.Save(connection.BaseUri.AbsoluteUri.TrimEnd('/'), apiKey);
+                profileApplied = true;
+            }
+
+            if (installPlugin)
+            {
+                EnsureDesktopClosed(applyProvider);
+                await pluginPackage.InstallAsync(desktop, cancellationToken);
+                pluginInstalled = true;
+            }
+
+            if (applyProvider && request.InstallTray)
+            {
+                await providerLimitsTrayInstallation.InstallAsync(applicationSource(), request.AutoStartTray, cancellationToken);
+            }
+
+            var message = applyProvider ? "Настройки провайдера сохранены. Запустите Desktop для их применения." : "Плагин лимитов установлен.";
+            if (applyProvider && pluginInstalled)
+            {
+                message = "Настройки провайдера сохранены, плагин лимитов установлен. Запустите Desktop для применения настроек.";
+            }
+
+            return new DesktopSetupResult(true, providerApplied, profileApplied, pluginInstalled, verified, message);
+        }
+        catch (Exception error)
+        {
+            var completed = new List<string>();
+            if (providerApplied)
+            {
+                completed.Add("Настройки провайдера сохранены.");
+            }
+
+            if (profileApplied)
+            {
+                completed.Add("Настройки просмотра лимитов сохранены.");
+            }
+
+            completed.Add(DescribeError(error));
+            return new DesktopSetupResult(false, providerApplied, profileApplied, pluginInstalled, verified, string.Join(" ", completed));
+        }
+        finally
+        {
+            mutation.Release();
+        }
+    }
+
+    private async Task<DesktopSetupResult> InstallLivePluginAsync(DesktopSetupRequest request, CancellationToken cancellationToken)
+    {
+        var profileApplied = false;
+        var verified = false;
+        try
+        {
+            ValidateLivePluginRecovery(false);
+            var desktop = await desktopLocator.LocateAsync(cancellationToken) ?? throw new DesktopSetupException("ChatGPT Desktop не найден. Установите приложение для Windows и повторите настройку.");
+            LunaPrivateProfile.RejectLinks(paths.WorkingDirectory);
+            Directory.CreateDirectory(paths.WorkingDirectory);
+            await using var operationLock = AcquireLock();
+            ValidateLivePluginRecovery(false);
+            privateProfile.RecoverPendingForLiveInstallation();
+            var profile = privateProfile.ReadState();
+            CodexLbConnection connection;
+            string apiKey;
+            if (profile.HasSavedKey && profile.BaseUrl is not null)
+            {
+                connection = new CodexLbConnection(profile.BaseUrl);
+                apiKey = privateProfile.ReadKey()!;
+            }
+            else
+            {
+                if (profile.HasSavedKey || profile.BaseUrl is not null)
+                {
+                    throw new DesktopSetupException("Сохранение настроек лимитов не завершено. Закройте ChatGPT Desktop и повторите сохранение ключа.");
+                }
+
+                connection = ParseConnection(request);
+                apiKey = ResolveKey(request);
+            }
+
+            pluginPackage.ReadVersion();
+            pluginPackage.ValidateExistingSource();
+            await VerifyConnectionAsync(connection, apiKey, cancellationToken);
+            verified = true;
+            if (!profile.HasSavedKey)
+            {
+                privateProfile.CreateForLiveInstallation(connection.BaseUri.AbsoluteUri.TrimEnd('/'), apiKey);
+                profileApplied = true;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            await pluginPackage.InstallLiveAsync(desktop, cancellationToken);
+            return new DesktopSetupResult(true, false, profileApplied, true, true, "Плагин лимитов установлен.");
+        }
+        catch (Exception error)
+        {
+            return new DesktopSetupResult(false, false, profileApplied, false, verified, DescribeError(error));
+        }
+    }
+
+    private async Task<DesktopSetupResult> RemoveLivePluginAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            ValidateLivePluginRecovery(true);
+            var desktop = await desktopLocator.LocateAsync(cancellationToken) ?? throw new DesktopSetupException("ChatGPT Desktop не найден. Установите приложение для Windows и повторите действие.");
+            LunaPrivateProfile.RejectLinks(paths.WorkingDirectory);
+            Directory.CreateDirectory(paths.WorkingDirectory);
+            await using var operationLock = AcquireLock();
+            ValidateLivePluginRecovery(true);
+            privateProfile.RecoverPendingForLiveInstallation();
+            if (!lifecycleJournal.Exists)
+            {
+                lifecycleJournal.Begin(DesktopLifecycleAction.RemovePlugin, false);
+            }
+
+            await pluginPackage.RemoveCommandPluginLiveAsync(desktop, cancellationToken);
+            await pluginPackage.RemoveLiveAsync(desktop, cancellationToken);
+            lifecycleJournal.Complete();
+            return new DesktopSetupResult(true, false, false, false, false, "Плагин лимитов удалён.");
+        }
+        catch (Exception error)
+        {
+            return new DesktopSetupResult(false, false, false, false, false, DescribeError(error));
+        }
+    }
+
+    private void ValidateLivePluginRecovery(bool allowPendingRemoval)
+    {
+        if (lifecycleJournal.Exists && (!allowPendingRemoval || lifecycleJournal.Read().Action != DesktopLifecycleAction.RemovePlugin) || pluginPackage.HasPendingRecovery)
+        {
+            throw new DesktopSetupException("Предыдущее изменение настроек не завершено. Закройте ChatGPT Desktop и повторите нужное действие.");
+        }
+
+        privateProfile.ValidateLiveRecovery();
+    }
+
+    private FileStream AcquireLock()
+    {
+        try
+        {
+            return new FileStream(Path.Combine(paths.WorkingDirectory, "setup.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException)
+        {
+            throw new DesktopSetupException("Другое окно приложения уже применяет настройки. Дождитесь завершения операции и повторите попытку.");
+        }
+    }
+
+    private async Task CompletePendingAsync(DesktopInstallation? desktop, CancellationToken cancellationToken)
+    {
+        if (!lifecycleJournal.Exists)
+        {
+            return;
+        }
+
+        var intent = lifecycleJournal.Read();
+        EnsureDesktopClosedForLifecycle(intent.Action);
+        ValidateMainTargets();
+        if (intent.Action == DesktopLifecycleAction.SaveKey)
+        {
+            privateProfile.RecoverPending();
+            var profile = privateProfile.ReadState();
+            var provider = ReadProvider();
+            if (intent.KeyCommitted && intent.SyncProviderKey && profile.HasSavedKey && provider.IsConfigured && SameEndpoint(provider.BaseUrl, profile.BaseUrl))
+            {
+                new CodexConfigurator(null, null, processChecker).SaveApiKey(paths.CodexHome, privateProfile.ReadKey()!);
+            }
+        }
+        else if (intent.Action == DesktopLifecycleAction.UseOpenAi)
+        {
+            pluginPackage.RecoverPendingForReset();
+            new CodexConfigurator(null, null, processChecker).UseOpenAi(paths.CodexHome);
+        }
+        else if (intent.Action == DesktopLifecycleAction.EnableProvider)
+        {
+            new CodexConfigurator(null, null, processChecker).ActivateProvider(paths.CodexHome);
+        }
+        else if (intent.Action == DesktopLifecycleAction.RemovePlugin)
+        {
+            pluginPackage.RecoverPendingForReset();
+            await RemovePluginsAsync(desktop, cancellationToken);
+        }
+        else
+        {
+            await CompleteResetAsync(desktop, intent.Action == DesktopLifecycleAction.FullCleanup, cancellationToken);
+        }
+
+        lifecycleJournal.Complete();
+    }
+
+    private async Task CompleteResetAsync(DesktopInstallation? desktop, bool logout, CancellationToken cancellationToken)
+    {
+        if (logout && desktop is null)
+        {
+            throw new DesktopSetupException("Для полной очистки требуется ChatGPT Desktop. Установите приложение и повторите действие.");
+        }
+
+        pluginPackage.RecoverPendingForReset();
+        privateProfile.RecoverPending();
+        privateProfile.Validate();
+        try
+        {
+            var configPath = Path.Combine(paths.CodexHome, "config.toml");
+            var envPath = Path.Combine(paths.CodexHome, ".env");
+            new CodexConfigEditor().ResetToOpenAi(File.Exists(configPath) ? File.ReadAllText(configPath) : string.Empty);
+            codexEnvEditor.RemoveApiKey(File.Exists(envPath) ? File.ReadAllText(envPath) : string.Empty);
+        }
+        catch (FormatException)
+        {
+            throw new DesktopSetupException("Не удалось подготовить удаление настроек. Обратитесь за помощью.");
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        await providerLimitsTrayInstallation.RemoveAsync(cancellationToken);
+        await RemovePluginsAsync(desktop, cancellationToken);
+        EnsureDesktopClosedForLifecycle(DesktopLifecycleAction.FullCleanup);
+        new CodexConfigurator(null, null, processChecker).ResetToOpenAi(paths.CodexHome);
+        privateProfile.Remove();
+        if (logout)
+        {
+            EnsureDesktopClosedForLifecycle(DesktopLifecycleAction.FullCleanup);
+            LunaPrivateProfile.RejectLinks(Path.Combine(paths.CodexHome, "auth.json"));
+            var environment = new Dictionary<string, string>
+            {
+                ["CODEX_HOME"] = paths.CodexHome,
+                ["CODEX_API_KEY"] = "",
+                ["OPENAI_API_KEY"] = "",
+                ["CODEX_ACCESS_TOKEN"] = "",
+                ["CODEXLB_API_KEY"] = ""
+            };
+            var result = await processRunner.RunAsync(desktop!.CliPath, ["logout"], paths.WorkingDirectory, environment, TimeSpan.FromSeconds(60), cancellationToken);
+            if (result.ExitCode != 0)
+            {
+                throw new DesktopSetupException("Настройки очищены. Выход из аккаунта Desktop не завершён. Повторите полную очистку.");
+            }
+        }
+    }
+
+    private async Task RemovePluginsAsync(DesktopInstallation? desktop, CancellationToken cancellationToken)
+    {
+        var marker = Path.Combine(paths.UserProfile, "plugins", CodexPluginInstaller.PluginName, ".opencode-et-proxy-plugin.json");
+        var legacyPresent = File.Exists(marker);
+        if (legacyPresent && desktop is null)
+        {
+            throw new DesktopSetupException("Не удалось удалить прежний плагин лимитов. Установите ChatGPT Desktop и повторите удаление настроек.");
+        }
+
+        if (!legacyPresent && ReadPluginIds().Any(id => id.StartsWith(CodexPluginInstaller.PluginName + "@", StringComparison.Ordinal)))
+        {
+            throw new DesktopSetupException("Не удалось проверить прежний плагин лимитов. Обратитесь за помощью перед удалением настроек.");
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        await pluginPackage.RemoveAsync(desktop, cancellationToken);
+        if (legacyPresent)
+        {
+            EnsureDesktopClosedForLifecycle(DesktopLifecycleAction.RemovePlugin);
+            await new CodexPluginInstaller(paths.UserProfile, null, processRunner, [desktop!.CliPath], new CodexHookTruster()).RemoveForResetAsync(paths.CodexHome, cancellationToken);
+        }
+
+    }
+
+    private void ValidateMainTargets()
+    {
+        LunaPrivateProfile.RejectLinks(paths.CodexHome);
+        foreach (var file in new[] { "config.toml", ".env", ".opencode-luna-proxy-codex", ".OpencodeEtProxy-codex" })
+        {
+            LunaPrivateProfile.RejectLinks(Path.Combine(paths.CodexHome, file));
+        }
+    }
+
+    private bool HasLimitsPlugin()
+    {
+        try
+        {
+            var path = Path.Combine(paths.CodexHome, "config.toml");
+            var config = File.Exists(path) ? Toml.ToModel(File.ReadAllText(path).TrimStart('\uFEFF')) : new TomlTable();
+            var ownMarketplace = config.TryGetValue("marketplaces", out var value) && value is TomlTable marketplaces && (marketplaces.ContainsKey(CustomProviderLimits.MarketplaceName) || marketplaces.ContainsKey(CustomProviderLimits.LegacyMarketplaceName));
+            var removalPending = lifecycleJournal.Exists && lifecycleJournal.Read().Action == DesktopLifecycleAction.RemovePlugin;
+            var commandFilesPresent = File.Exists(Path.Combine(paths.UserProfile, "plugins", CodexPluginInstaller.PluginName, ".opencode-et-proxy-plugin.json")) && !pluginPackage.HasDeferredCommandCleanup;
+            return ownMarketplace || removalPending || pluginPackage.HasPendingRecovery || commandFilesPresent || ReadPluginIds().Any(id => id is CustomProviderLimits.PluginId or CustomProviderLimits.LegacyPluginId || id.StartsWith(CodexPluginInstaller.PluginName + "@", StringComparison.Ordinal));
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private bool IsNativeProviderActive()
+    {
+        var path = Path.Combine(paths.CodexHome, "config.toml");
+        var config = File.Exists(path) ? Toml.ToModel(File.ReadAllText(path).TrimStart('\uFEFF')) : new TomlTable();
+        return !config.TryGetValue("model_provider", out var selected) || selected is "openai";
+    }
+
+    private bool HasPendingNativeSelection()
+    {
+        try
+        {
+            return lifecycleJournal.Exists && lifecycleJournal.Read().Action == DesktopLifecycleAction.UseOpenAi;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private bool HasCustomSetup(ProviderSetupState provider, PrivateProfileSetupState profile)
+    {
+        if (provider.IsConfigured || provider.IsActive || provider.HasSavedKey || profile.Exists || lifecycleJournal.Exists || pluginPackage.HasPendingRecovery || pluginPackage.HasDeferredCacheCleanup || privateProfile.HasPendingRecovery || File.Exists(Path.Combine(paths.UserProfile, "plugins", CodexPluginInstaller.PluginName, ".opencode-et-proxy-plugin.json")))
+        {
+            return true;
+        }
+
+        try
+        {
+            if (ReadMainKey() is not null)
+            {
+                return true;
+            }
+
+            if (ReadPluginIds().Any(id => id is CustomProviderLimits.PluginId or CustomProviderLimits.LegacyPluginId || id.StartsWith(CodexPluginInstaller.PluginName + "@", StringComparison.Ordinal)))
+            {
+                return true;
+            }
+
+            var configPath = Path.Combine(paths.CodexHome, "config.toml");
+            var config = File.Exists(configPath) ? Toml.ToModel(File.ReadAllText(configPath).TrimStart('\uFEFF')) : new TomlTable();
+            var ownProvider = config.TryGetValue("model_providers", out var value) && value is TomlTable providers && providers.ContainsKey("codex-lb");
+            var ownMarketplace = config.TryGetValue("marketplaces", out value) && value is TomlTable marketplaces && (marketplaces.ContainsKey(CustomProviderLimits.MarketplaceName) || marketplaces.ContainsKey(CustomProviderLimits.LegacyMarketplaceName));
+            var recoveryFiles = new[] { ".opencode-luna-proxy-codex", ".OpencodeEtProxy-codex" }.SelectMany(directory => new[] { "state.json", "config.original", "env.original" }.Select(file => Path.Combine(paths.CodexHome, directory, file)));
+            return ownProvider || ownMarketplace || recoveryFiles.Any(File.Exists);
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private IEnumerable<string> ReadPluginIds()
+    {
+        var configPath = Path.Combine(paths.CodexHome, "config.toml");
+        var config = File.Exists(configPath) ? Toml.ToModel(File.ReadAllText(configPath).TrimStart('\uFEFF')) : new TomlTable();
+        return config.TryGetValue("plugins", out var value) && value is TomlTable plugins ? plugins.Keys : [];
+    }
+
+    private async Task VerifyConnectionAsync(CodexLbConnection connection, string apiKey, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        await codexLbClient.GetUsageAsync(connection.BaseUri, apiKey, timeout.Token);
+    }
+
+    private ProviderSetupState ReadProvider()
+    {
+        var configPath = Path.Combine(paths.CodexHome, "config.toml");
+        if (!File.Exists(configPath))
+        {
+            return new ProviderSetupState(null, IsUsableKey(ReadMainKey()), false, false);
+        }
+
+        var table = Toml.ToModel(File.ReadAllText(configPath).TrimStart('\uFEFF'));
+        var active = table.TryGetValue("model_provider", out var selected) && selected is "codex-lb";
+        var configured = table.TryGetValue("model_providers", out var value) && value is TomlTable providers && providers.TryGetValue("codex-lb", out value) && value is TomlTable;
+        var provider = configured ? (TomlTable)value! : null;
+        var baseUrl = provider?.TryGetValue("base_url", out var endpoint) == true && endpoint is string url ? new CodexLbConnection(url).BaseUri.AbsoluteUri.TrimEnd('/') : null;
+        return new ProviderSetupState(baseUrl, IsUsableKey(ReadMainKey()), configured && baseUrl is not null, active);
+    }
+
+    private string? ReadMainKey()
+    {
+        var path = Path.Combine(paths.CodexHome, ".env");
+        return File.Exists(path) ? codexEnvEditor.GetApiKey(File.ReadAllText(path)) : null;
+    }
+
+    private string ResolveKey(DesktopSetupRequest request)
+    {
+        var apiKey = request.ApiKey;
+        if (string.IsNullOrEmpty(apiKey) && request.ReuseSavedKey)
+        {
+            var savedKey = ReadMainKey();
+            var provider = ReadProvider();
+            apiKey = savedKey;
+            if (!IsUsableKey(savedKey) || !SameEndpoint(provider.BaseUrl, request.BaseUrl))
+            {
+                var profile = privateProfile.ReadState();
+                if (!IsUsableKey(savedKey) || profile.HasSavedKey && SameEndpoint(profile.BaseUrl, request.BaseUrl))
+                {
+                    apiKey = privateProfile.ReadKey();
+                }
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            throw new DesktopSetupException("Введите ключ провайдера или выберите сохранённый ключ.");
+        }
+
+        if (apiKey.Any(character => char.IsWhiteSpace(character) || char.IsControl(character)))
+        {
+            throw new DesktopSetupException("Ключ содержит пробелы или управляющие символы. Проверьте введённое значение.");
+        }
+
+        return apiKey;
+    }
+
+    private string? ReadInstalledVersion()
+    {
+        try
+        {
+            var configPath = Path.Combine(paths.CodexHome, "config.toml");
+            var config = File.Exists(configPath) ? Toml.ToModel(File.ReadAllText(configPath).TrimStart('\uFEFF')) : new TomlTable();
+            if (!config.TryGetValue("plugins", out var plugins) || plugins is not TomlTable entries)
+            {
+                return null;
+            }
+
+            foreach (var registration in CustomProviderLimits.Registrations)
+            {
+                if (!entries.ContainsKey(registration.PluginName + "@" + registration.MarketplaceName))
+                {
+                    continue;
+                }
+
+                var root = Path.Combine(paths.CodexHome, "plugins", "cache", registration.MarketplaceName, registration.PluginName);
+                if (!Directory.Exists(root))
+                {
+                    continue;
+                }
+
+                var versions = new List<string>();
+                var selectedVersion = pluginPackage.ReadConfiguredVersion(registration.MarketplaceName);
+                foreach (var directory in Directory.EnumerateDirectories(root))
+                {
+                    var path = Path.Combine(directory, "plugin.json");
+                    if (!File.Exists(path))
+                    {
+                        path = Path.Combine(directory, ".codex-plugin", "plugin.json");
+                    }
+
+                    if (!File.Exists(path))
+                    {
+                        continue;
+                    }
+
+                    using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+                    if (document.RootElement.GetProperty("name").GetString() == registration.PluginName && document.RootElement.GetProperty("version").GetString() is { } version && (selectedVersion is null || selectedVersion == version))
+                    {
+                        versions.Add(version);
+                    }
+                }
+
+                var installed = versions.OrderByDescending(version => Version.TryParse(version.Split('-', '+')[0], out var parsed) ? parsed : new Version()).ThenByDescending(version => version, StringComparer.Ordinal).FirstOrDefault();
+                if (installed is not null)
+                {
+                    return installed;
+                }
+            }
+
+            return null;
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    private bool IsDesktopRunning()
+    {
+        try
+        {
+            processChecker.EnsureStopped();
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private void EnsureDesktopClosed(bool applyProvider)
+    {
+        try
+        {
+            processChecker.EnsureStopped();
+        }
+        catch (CodexProcessException error) when (error.Running)
+        {
+            throw new DesktopSetupException(applyProvider ? "Не удалось сохранить настройки. Закройте ChatGPT Desktop и повторите сохранение." : "Не удалось установить плагин. Закройте ChatGPT Desktop и повторите установку.");
+        }
+        catch
+        {
+            throw new DesktopSetupException("Не удалось проверить, закрыт ли ChatGPT Desktop. Повторите действие.");
+        }
+    }
+
+    private void EnsureDesktopClosedForLifecycle(DesktopLifecycleAction action)
+    {
+        try
+        {
+            processChecker.EnsureStopped();
+        }
+        catch (CodexProcessException error) when (error.Running)
+        {
+            var message = action switch
+            {
+                DesktopLifecycleAction.SaveKey => "Не удалось сохранить ключ. Закройте ChatGPT Desktop и повторите сохранение.",
+                DesktopLifecycleAction.UseOpenAi => "Не удалось отключить провайдера. Закройте ChatGPT Desktop и повторите действие.",
+                DesktopLifecycleAction.EnableProvider => "Не удалось включить провайдера. Закройте ChatGPT Desktop и повторите действие.",
+                DesktopLifecycleAction.RemovePlugin => "Не удалось удалить плагин. Закройте ChatGPT Desktop и повторите удаление.",
+                _ => "Не удалось удалить настройки. Закройте ChatGPT Desktop и повторите удаление."
+            };
+            throw new DesktopSetupException(message);
+        }
+        catch
+        {
+            throw new DesktopSetupException("Не удалось проверить, закрыт ли ChatGPT Desktop. Повторите действие.");
+        }
+    }
+
+    private static CodexLbConnection ParseConnection(DesktopSetupRequest request)
+    {
+        try
+        {
+            return new CodexLbConnection(request.BaseUrl);
+        }
+        catch (ArgumentException)
+        {
+            throw new DesktopSetupException("Проверьте адрес сервера. Укажите защищённый адрес без ключа и дополнительных параметров.");
+        }
+    }
+
+    private static string DescribeError(Exception error)
+    {
+        return error switch
+        {
+            DesktopSetupException setupError => setupError.Message,
+            OperationCanceledException => "Операция отменена или сервер не ответил вовремя. Повторите попытку.",
+            HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } => "Сервер отклонил ключ. Проверьте ключ и адрес сервера.",
+            HttpRequestException => "Не удалось проверить подключение. Проверьте адрес, доступность сервера и повторите попытку.",
+            UnauthorizedAccessException => "Нет доступа к файлам настройки. Проверьте права текущего пользователя и повторите действие.",
+            _ => "Не удалось завершить настройку. Проверьте сохранённые данные. При необходимости обратитесь за помощью."
+        };
+    }
+
+    private static bool IsUsableKey(string? apiKey)
+    {
+        return !string.IsNullOrWhiteSpace(apiKey) && !apiKey.Any(character => char.IsWhiteSpace(character) || char.IsControl(character));
+    }
+
+    private static bool SameEndpoint(string? left, string? right)
+    {
+        if (left is null || right is null)
+        {
+            return false;
+        }
+
+        return new CodexLbConnection(left).BaseUri == new CodexLbConnection(right).BaseUri;
+    }
+}
