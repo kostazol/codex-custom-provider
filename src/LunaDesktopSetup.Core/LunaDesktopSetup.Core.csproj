@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="LunaDesktopSetup.Core.Tests" />
     <ProjectReference Include="..\OpencodeEtProxy\OpencodeEtProxy.csproj" />
   </ItemGroup>
 </Project>

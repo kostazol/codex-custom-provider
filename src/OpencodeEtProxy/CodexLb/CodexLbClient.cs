@@ -57,6 +57,44 @@ public sealed class CodexLbClient
         }
     }
 
+    public async Task<IReadOnlySet<string>> GetVisibleCodexModelsAsync(CodexLbConnection connection, string apiKey, CancellationToken cancellationToken)
+    {
+        var catalogUri = connection.CodexModelsUri;
+        using var request = new HttpRequestMessage(HttpMethod.Get, catalogUri);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        if (!response.IsSuccessStatusCode || response.RequestMessage?.RequestUri is { } responseUri && responseUri != catalogUri)
+        {
+            throw new HttpRequestException("Codex catalog endpoint returned an unsuccessful status or redirected the request.", null, response.StatusCode);
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+        if (document.RootElement.ValueKind != JsonValueKind.Object || !document.RootElement.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Array)
+        {
+            throw new InvalidDataException("Invalid Codex model catalog.");
+        }
+
+        var visible = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var model in models.EnumerateArray())
+        {
+            if (model.ValueKind != JsonValueKind.Object ||
+                !model.TryGetProperty("slug", out var slug) || slug.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(slug.GetString()) ||
+                !model.TryGetProperty("visibility", out var visibility) || visibility.ValueKind != JsonValueKind.String ||
+                !model.TryGetProperty("supported_in_api", out var supported) || supported.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                throw new InvalidDataException("Invalid Codex model catalog entry.");
+            }
+
+            if (visibility.GetString() == "list" && supported.GetBoolean())
+            {
+                visible.Add(slug.GetString()!);
+            }
+        }
+
+        return visible;
+    }
+
     public async Task<CodexLbUsage> GetUsageAsync(Uri baseUri, string apiKey, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(apiKey) || apiKey.Any(char.IsWhiteSpace) || apiKey.Any(char.IsControl))

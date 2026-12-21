@@ -340,6 +340,51 @@ public sealed class MainWindowRefreshTests
         });
     }
 
+    [Fact]
+    public void ModelCatalogUpgrade_UsesSavedProviderAndDoesNotInstallThePlugin()
+    {
+        RunOnDispatcher(async () =>
+        {
+            using var environment = new SetupTestEnvironment();
+            environment.WriteProvider("https://provider.example.test", "synthetic-key");
+            var window = new MainWindow(environment.CreateService(), _ => Task.CompletedTask)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                ShowActivated = false,
+                ShowInTaskbar = false,
+                Left = -10000,
+                Top = -10000
+            };
+            using var messageBoxProbe = new NativeMessageBoxProbe(window);
+            try
+            {
+                window.Show();
+                var update = (Button)window.FindName("UpdateModelCatalogButton");
+                await WaitUntilAsync(() => update.IsVisible && update.IsEnabled);
+                window.UpdateLayout();
+                Assert.Equal("Обновить каталог моделей", update.Content);
+                var verify = (Button)window.FindName("VerifyButton");
+                var toggle = (Button)window.FindName("ToggleProviderButton");
+                var apply = (Button)window.FindName("ApplyButton");
+                Assert.Equal(verify.TranslatePoint(new Point(), window).X, toggle.TranslatePoint(new Point(), window).X, 2);
+                Assert.Equal(apply.TranslatePoint(new Point(), window).X, update.TranslatePoint(new Point(), window).X, 2);
+                Assert.Equal(verify.ActualWidth, toggle.ActualWidth, 2);
+                Assert.Equal(apply.ActualWidth, update.ActualWidth, 2);
+                Assert.Equal(toggle.TranslatePoint(new Point(), window).Y, update.TranslatePoint(new Point(), window).Y, 2);
+                Assert.Equal(true, ((CheckBox)window.FindName("InstallPluginOption")).IsChecked);
+                update.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await WaitUntilAsync(() => update.Visibility == Visibility.Collapsed);
+                Assert.Contains("Каталог моделей настроен", ((TextBlock)window.FindName("OperationStatus")).Text);
+                Assert.Empty(messageBoxProbe.Dialogs);
+                Assert.Empty(environment.ProcessRunner.Calls);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
     private static void NotifyActivated(MainWindow window)
     {
         typeof(Window).GetMethod("OnActivated", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [EventArgs.Empty]);

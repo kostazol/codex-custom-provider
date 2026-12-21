@@ -65,7 +65,7 @@ public sealed class DesktopLifecycleTests
         Assert.Equal("active-key", new CodexEnvEditor().GetApiKey(File.ReadAllText(Path.Combine(environment.Paths.CodexHome, ".env"))));
         Assert.True((await service.VerifyAsync(new DesktopSetupRequest("https://separate.example.test", "", true, false), CancellationToken.None)).Success);
         Assert.True((await service.VerifyAsync(new DesktopSetupRequest("https://active.example.test", "", true, false), CancellationToken.None)).Success);
-        Assert.Equal(new[] { "separate-key", "separate-key", "active-key" }, environment.HttpHandler.Keys);
+        Assert.Equal(new[] { "separate-key", "separate-key", "separate-key", "active-key", "active-key" }, environment.HttpHandler.Keys);
     }
 
     [Fact]

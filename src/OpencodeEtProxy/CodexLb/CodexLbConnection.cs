@@ -40,4 +40,7 @@ public sealed class CodexLbConnection
     public Uri BaseUri { get; }
     public Uri OpenAiBaseUri { get; }
     public Uri CodexBaseUri { get; }
+    public Uri CodexModelsUri => GetCodexModelsUri(CodexBaseUri);
+
+    internal static Uri GetCodexModelsUri(Uri codexBaseUri) => new(codexBaseUri.AbsoluteUri.TrimEnd('/') + "/models");
 }

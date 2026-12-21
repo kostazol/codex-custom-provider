@@ -15,6 +15,8 @@ namespace LunaDesktopSetup.Tests;
 
 public sealed class MainWindowTests
 {
+    private const string CloseConfirmation = "Закрыть ChatGPT Desktop и процессы Codex в этом сеансе Windows, чтобы продолжить?\n\nЕсли они не закроются сами, утилита завершит их принудительно. Текущая работа в этих приложениях может прерваться.";
+
     [Fact]
     public void WindowSupportsDetectionDirtyStateCancellationProviderSaveAndResetThroughItsControls()
     {
@@ -119,6 +121,7 @@ public sealed class MainWindowTests
             Assert.All(trayRetainedFiles, file => Assert.Equal(file.Value, File.ReadAllBytes(file.Key)));
             Assert.True(Control<Button>(window, "StartTrayButton").IsEnabled);
             Assert.False(Control<Button>(window, "InstallTrayButton").IsEnabled);
+            Assert.Equal(Visibility.Collapsed, Control<Button>(window, "InstallTrayButton").Visibility);
             Assert.True(Control<Button>(window, "RemoveTrayButton").IsEnabled);
             Control<CheckBox>(window, "TrayAutoStartOption").IsChecked = true;
             WaitUntil(window, () => environment.TrayStartup.Command is not null && Control<Button>(window, "VerifyButton").IsEnabled);
@@ -143,7 +146,8 @@ public sealed class MainWindowTests
             Click(window, "VerifyButton");
             WaitUntil(window, () => Control<Button>(window, "VerifyButton").IsEnabled && Control<TextBlock>(window, "OperationStatus").Text.Contains("Подключение проверено", StringComparison.Ordinal));
             Assert.Equal("synthetic-stored-key", environment.HttpHandler.Keys.Last());
-            Assert.Equal("https://previous.example.test/v1/usage", environment.HttpHandler.Requests.Last().AbsoluteUri);
+            Assert.Equal("https://previous.example.test/backend-api/codex/models", environment.HttpHandler.Requests.Last().AbsoluteUri);
+            Assert.Contains("GPT-6.3 Astra доступна", Control<TextBlock>(window, "OperationStatus").Text);
             Assert.False(Directory.Exists(environment.Paths.CodexHome));
             Assert.False(Control<Button>(window, "CancelChangesButton").IsEnabled);
 
@@ -279,7 +283,7 @@ public sealed class MainWindowTests
             Assert.True(Control<Button>(window, "CancelChangesButton").IsEnabled);
             var requestsBeforeVerification = environment.HttpHandler.Requests.Count;
             Click(window, "VerifyButton");
-            WaitUntil(window, () => Control<Button>(window, "VerifyButton").IsEnabled && environment.HttpHandler.Requests.Count == requestsBeforeVerification + 1 && Control<TextBlock>(window, "OperationStatus").Text.Contains("Подключение проверено", StringComparison.Ordinal));
+            WaitUntil(window, () => Control<Button>(window, "VerifyButton").IsEnabled && environment.HttpHandler.Requests.Count == requestsBeforeVerification + 2 && Control<TextBlock>(window, "OperationStatus").Text.Contains("Подключение проверено", StringComparison.Ordinal));
             Assert.Equal("https://changed.example.test", Control<TextBox>(window, "ServerAddress").Text);
             Assert.False(Control<CheckBox>(window, "InstallPluginOption").IsChecked);
             Assert.True(Control<Button>(window, "ApplyButton").IsEnabled);
@@ -292,7 +296,7 @@ public sealed class MainWindowTests
             Capture(window, "provider-address-edited.png");
             Click(window, "ApplyButton");
             WaitUntil(window, () => Control<Button>(window, "VerifyButton").IsEnabled && Control<TextBlock>(window, "OperationStatus").Text.Contains("Настройки провайдера сохранены", StringComparison.Ordinal) && Control<TextBlock>(window, "SavedAddress").Text.Contains("changed.example.test", StringComparison.Ordinal));
-            Assert.Equal("https://changed.example.test/v1/usage", environment.HttpHandler.Requests.Last().AbsoluteUri);
+            Assert.Equal("https://changed.example.test/backend-api/codex/models", environment.HttpHandler.Requests.Last().AbsoluteUri);
             Assert.Equal("synthetic-stored-key", environment.HttpHandler.Keys.Last());
             Assert.Contains("changed.example.test/backend-api/codex", File.ReadAllText(Path.Combine(environment.Paths.CodexHome, "config.toml")));
             Assert.Contains("https://changed.example.test", File.ReadAllText(Path.Combine(environment.Paths.PrivateProfileHome, "config.toml")));
@@ -340,7 +344,7 @@ public sealed class MainWindowTests
             Assert.True(Control<Button>(window, "SaveKeyButton").IsEnabled);
             var requestsBeforeReplacementVerification = environment.HttpHandler.Requests.Count;
             Click(window, "VerifyButton");
-            WaitUntil(window, () => Control<Button>(window, "VerifyButton").IsEnabled && environment.HttpHandler.Requests.Count == requestsBeforeReplacementVerification + 1 && Control<TextBlock>(window, "OperationStatus").Text.Contains("Подключение проверено", StringComparison.Ordinal));
+            WaitUntil(window, () => Control<Button>(window, "VerifyButton").IsEnabled && environment.HttpHandler.Requests.Count == requestsBeforeReplacementVerification + 2 && Control<TextBlock>(window, "OperationStatus").Text.Contains("Подключение проверено", StringComparison.Ordinal));
             Assert.Equal("synthetic-replacement-key", environment.HttpHandler.Keys.Last());
             Assert.Equal("synthetic-replacement-key", Control<PasswordBox>(window, "ApiKeyInput").Password);
             Assert.Equal(presetServerAddress, Control<TextBox>(window, "ServerAddress").Text);
@@ -405,9 +409,9 @@ public sealed class MainWindowTests
             Assert.Equal(privateConfigBeforePluginCancel, File.ReadAllBytes(Path.Combine(environment.Paths.PrivateProfileHome, "config.toml")));
             Assert.Equal(privateKeyBeforePluginCancel, File.ReadAllBytes(Path.Combine(environment.Paths.PrivateProfileHome, ".env")));
             Click(window, "VerifyButton");
-            WaitUntil(window, () => Control<Button>(window, "VerifyButton").IsEnabled && environment.HttpHandler.Requests.Count == requestsBeforePluginCancel + 1 && Control<TextBlock>(window, "OperationStatus").Text.Contains("Подключение проверено", StringComparison.Ordinal));
+            WaitUntil(window, () => Control<Button>(window, "VerifyButton").IsEnabled && environment.HttpHandler.Requests.Count == requestsBeforePluginCancel + 2 && Control<TextBlock>(window, "OperationStatus").Text.Contains("Подключение проверено", StringComparison.Ordinal));
             Assert.Equal("synthetic-replacement-key", environment.HttpHandler.Keys.Last());
-            Assert.Equal(presetServerAddress + "/v1/usage", environment.HttpHandler.Requests.Last().AbsoluteUri);
+            Assert.Equal(presetServerAddress + "/backend-api/codex/models", environment.HttpHandler.Requests.Last().AbsoluteUri);
             Assert.False(Control<Button>(window, "ApplyButton").IsEnabled);
             Assert.False(Control<Button>(window, "CancelChangesButton").IsEnabled);
 
@@ -426,12 +430,13 @@ public sealed class MainWindowTests
             var commandsBeforeRunningSave = environment.ProcessRunner.Calls.Count;
             var runningMessageBoxes = messageBoxProbes.Last();
             var dialogsBeforeRunningSave = runningMessageBoxes.Dialogs.Count;
-            ClickForProblem("ApplyButton", "Не удалось сохранить настройки. Закройте ChatGPT Desktop и повторите сохранение.");
+            ClickForProblem("ApplyButton", CloseConfirmation);
             runningMessageBoxes.AssertHealthy();
             Assert.Equal(dialogsBeforeRunningSave + 1, runningMessageBoxes.Dialogs.Count);
             var runningDialog = runningMessageBoxes.Dialogs.Last();
             Assert.Equal(window.Title, runningDialog.Title);
-            Assert.Equal("Не удалось сохранить настройки. Закройте ChatGPT Desktop и повторите сохранение.", runningDialog.Message);
+            Assert.Equal(CloseConfirmation, runningDialog.Message);
+            Assert.True(environment.ProcessChecker.Running);
             Assert.True(runningDialog.OwnerDisabled);
             Assert.True(runningDialog.DialogActive);
             Assert.True(runningDialog.FocusInsideDialog);
@@ -450,12 +455,14 @@ public sealed class MainWindowTests
             }
 
             Capture(window, "desktop-open-warning.png");
-            environment.ProcessChecker.Running = false;
+            runningMessageBoxes.AcceptNextConfirmation();
             Click(window, "ApplyButton");
             WaitUntil(window, () => Control<Button>(window, "VerifyButton").IsEnabled && Control<TextBlock>(window, "OperationStatus").Text.Contains("Настройки провайдера сохранены", StringComparison.Ordinal) && Control<TextBlock>(window, "SavedAddress").Text.Contains("blocked.example.test", StringComparison.Ordinal));
-            Assert.Equal(requestsBeforeRunningSave + 1, environment.HttpHandler.Requests.Count);
+            Assert.False(environment.ProcessChecker.Running);
+            Assert.Equal(dialogsBeforeRunningSave + 2, runningMessageBoxes.Dialogs.Count);
+            Assert.Equal(requestsBeforeRunningSave + 2, environment.HttpHandler.Requests.Count);
             Assert.Equal(commandsBeforeRunningSave, environment.ProcessRunner.Calls.Count);
-            Assert.Equal("https://blocked.example.test/v1/usage", environment.HttpHandler.Requests.Last().AbsoluteUri);
+            Assert.Equal("https://blocked.example.test/backend-api/codex/models", environment.HttpHandler.Requests.Last().AbsoluteUri);
             Assert.Equal("synthetic-live-retry-key", environment.HttpHandler.Keys.Last());
             Assert.Contains("blocked.example.test/backend-api/codex", File.ReadAllText(Path.Combine(environment.Paths.CodexHome, "config.toml")));
             Assert.Equal("synthetic-live-retry-key", new CodexEnvEditor().GetApiKey(File.ReadAllText(Path.Combine(environment.Paths.CodexHome, ".env"))));
@@ -494,9 +501,9 @@ public sealed class MainWindowTests
             environment.DesktopLocator.Installation = installedDesktop;
             Click(window, "ApplyButton");
             WaitUntil(window, () => Control<Button>(window, "VerifyButton").IsEnabled && Control<TextBlock>(window, "OperationStatus").Text.Contains("Настройки провайдера сохранены", StringComparison.Ordinal) && Control<TextBlock>(window, "SavedAddress").Text.Contains("desktop-retry.example.test", StringComparison.Ordinal));
-            Assert.Equal(requestsBeforeMissingSave + 1, environment.HttpHandler.Requests.Count);
+            Assert.Equal(requestsBeforeMissingSave + 2, environment.HttpHandler.Requests.Count);
             Assert.Equal(commandsBeforeMissingSave, environment.ProcessRunner.Calls.Count);
-            Assert.Equal("https://desktop-retry.example.test/v1/usage", environment.HttpHandler.Requests.Last().AbsoluteUri);
+            Assert.Equal("https://desktop-retry.example.test/backend-api/codex/models", environment.HttpHandler.Requests.Last().AbsoluteUri);
             Assert.Equal("synthetic-desktop-retry-key", environment.HttpHandler.Keys.Last());
             Assert.Contains("desktop-retry.example.test/backend-api/codex", File.ReadAllText(Path.Combine(environment.Paths.CodexHome, "config.toml")));
             Assert.Equal("synthetic-desktop-retry-key", new CodexEnvEditor().GetApiKey(File.ReadAllText(Path.Combine(environment.Paths.CodexHome, ".env"))));
@@ -509,7 +516,7 @@ public sealed class MainWindowTests
             VerifyPluginOnlyRemovalThroughControls();
             VerifyLivePluginInstallationThroughControls();
             VerifyPluginVersionActionsThroughControls();
-            Assert.Equal(6, messageBoxProbes.Sum(probe => probe.Dialogs.Count));
+            Assert.Equal(7, messageBoxProbes.Sum(probe => probe.Dialogs.Count));
             foreach (var probe in messageBoxProbes)
             {
                 probe.AssertHealthy();
@@ -530,7 +537,12 @@ public sealed class MainWindowTests
             {
                 trayStarts++;
                 return Task.CompletedTask;
-            }, environment.Root) { ShowActivated = false, Left = -10000, Top = -10000 };
+            }, environment.Root, _ =>
+            {
+                Assert.True(environment.ProcessChecker.Running);
+                environment.ProcessChecker.Running = false;
+                return Task.FromResult(new DesktopSetupResult(true, false, false, false, false, "Closed test processes."));
+            }) { ShowActivated = false, Left = -10000, Top = -10000 };
             messageBoxProbes.Add(new NativeMessageBoxProbe(opened));
             opened.Show();
             var expectedDesktop = environment.DesktopLocator.Installation?.Version ?? "не найден";
@@ -544,7 +556,7 @@ public sealed class MainWindowTests
             Assert.InRange(opened.ActualHeight, opened.MinHeight, opened.MaxHeight);
             if (environment.ProcessChecker.Running)
             {
-                Assert.Equal("Для провайдера, ключа и полной очистки закройте Desktop. Плагином и индикатором можно управлять во время работы.", Control<TextBlock>(opened, "LifecycleStatus").Text);
+                Assert.Equal("Для изменений провайдера и полной очистки утилита предложит закрыть Desktop и Codex.", Control<TextBlock>(opened, "LifecycleStatus").Text);
             }
 
             messageBoxProbes.Last().AssertHealthy();
@@ -673,9 +685,9 @@ public sealed class MainWindowTests
             Assert.Equal("synthetic-separate-server-key", new CodexEnvEditor().GetApiKey(File.ReadAllText(privateKeyPath)));
             var requestsAfterSeparateKey = environment.HttpHandler.Requests.Count;
             Click(window, "VerifyButton");
-            WaitUntil(window, () => Control<Button>(window, "VerifyButton").IsEnabled && environment.HttpHandler.Requests.Count == requestsAfterSeparateKey + 1);
+            WaitUntil(window, () => Control<Button>(window, "VerifyButton").IsEnabled && environment.HttpHandler.Requests.Count == requestsAfterSeparateKey + 2);
             Assert.Equal("synthetic-separate-server-key", environment.HttpHandler.Keys.Last());
-            Assert.Equal("https://separate-key.example.test/v1/usage", environment.HttpHandler.Requests.Last().AbsoluteUri);
+            Assert.Equal("https://separate-key.example.test/backend-api/codex/models", environment.HttpHandler.Requests.Last().AbsoluteUri);
             Assert.Equal(mainKeyBeforeSeparateKey, File.ReadAllBytes(providerKeyPath));
             Click(window, "CancelChangesButton");
             Assert.Equal(savedProviderAddress, Control<TextBox>(window, "ServerAddress").Text);
@@ -690,7 +702,7 @@ public sealed class MainWindowTests
             Control<CheckBox>(window, "InstallPluginOption").IsChecked = false;
             var filesBeforeNativeRefusal = Directory.GetFiles(environment.Root, "*", SearchOption.AllDirectories).ToDictionary(path => path, File.ReadAllBytes);
             environment.ProcessChecker.Running = true;
-            ClickForProblem("ToggleProviderButton", "Не удалось отключить провайдера. Закройте ChatGPT Desktop и повторите действие.");
+            ClickForProblem("ToggleProviderButton", CloseConfirmation);
             Assert.Equal(nativeRequests, environment.HttpHandler.Requests.Count);
             Assert.Equal(nativeCommands, environment.ProcessRunner.Calls.Count);
             foreach (var entry in filesBeforeNativeRefusal)
@@ -789,12 +801,12 @@ public sealed class MainWindowTests
             var commandsBeforeReset = environment.ProcessRunner.Calls.Count;
             var resetMessageBoxes = messageBoxProbes.Last();
             var dialogsBeforeReset = resetMessageBoxes.Dialogs.Count;
-            ClickForProblem("ResetSettingsButton", "Не удалось удалить настройки. Закройте ChatGPT Desktop и повторите удаление.");
+            ClickForProblem("ResetSettingsButton", CloseConfirmation);
             resetMessageBoxes.AssertHealthy();
             Assert.Equal(dialogsBeforeReset + 1, resetMessageBoxes.Dialogs.Count);
             var resetDialog = resetMessageBoxes.Dialogs.Last();
             Assert.Equal(window.Title, resetDialog.Title);
-            Assert.Contains("повторите удаление", resetDialog.Message);
+            Assert.Equal(CloseConfirmation, resetDialog.Message);
             Assert.True(resetDialog.OwnerDisabled);
             Assert.True(resetDialog.DialogActive);
             Assert.True(resetDialog.FocusInsideDialog);
@@ -895,7 +907,7 @@ public sealed class MainWindowTests
                 messageBoxProbes.Add(new NativeMessageBoxProbe(opened));
                 opened.Show();
                 WaitUntil(opened, () => Control<Button>(opened, "VerifyButton").IsEnabled && Control<TextBlock>(opened, "DesktopStatus").Text.Contains(liveEnvironment.DesktopLocator.Installation!.Version, StringComparison.Ordinal));
-                Assert.Equal("Для провайдера, ключа и полной очистки закройте Desktop. Плагином и индикатором можно управлять во время работы.", Control<TextBlock>(opened, "LifecycleStatus").Text);
+                Assert.Equal("Для изменений провайдера и полной очистки утилита предложит закрыть Desktop и Codex.", Control<TextBlock>(opened, "LifecycleStatus").Text);
                 return opened;
             }
 
@@ -977,7 +989,7 @@ public sealed class MainWindowTests
                     Assert.Equal(!current, Control<Button>(versionWindow, "InstallPluginButton").IsEnabled);
                     var requestsBefore = versionEnvironment.HttpHandler.Requests.Count;
                     Click(versionWindow, "VerifyButton");
-                    WaitUntil(versionWindow, () => Control<Button>(versionWindow, "VerifyButton").IsEnabled && versionEnvironment.HttpHandler.Requests.Count == requestsBefore + 1 && Control<TextBlock>(versionWindow, "OperationStatus").Text.Contains("Подключение проверено", StringComparison.Ordinal));
+                    WaitUntil(versionWindow, () => Control<Button>(versionWindow, "VerifyButton").IsEnabled && versionEnvironment.HttpHandler.Requests.Count == requestsBefore + 2 && Control<TextBlock>(versionWindow, "OperationStatus").Text.Contains("Подключение проверено", StringComparison.Ordinal));
                     Assert.Equal(expectedStatus, Control<TextBlock>(versionWindow, "PluginStatus").Text);
                     Assert.Equal(current ? string.Empty : "Актуальная версия · 0.3.0", availableVersion.Text);
                     Assert.Equal(current ? Visibility.Collapsed : Visibility.Visible, availableVersion.Visibility);

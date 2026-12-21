@@ -4,4 +4,5 @@ public sealed record DesktopSetupResult(bool Success, bool ProviderApplied, bool
 {
     public string? DiagnosticReport { get; init; }
     public bool RequiresManualLogout { get; init; }
+    public bool RequiresDesktopClosed { get; init; }
 }

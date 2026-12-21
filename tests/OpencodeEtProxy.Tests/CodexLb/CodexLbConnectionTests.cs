@@ -16,6 +16,7 @@ public sealed class CodexLbConnectionTests
         Assert.Equal(root, connection.BaseUri.ToString());
         Assert.Equal(root + "v1/", connection.OpenAiBaseUri.ToString());
         Assert.Equal(root + "backend-api/codex", connection.CodexBaseUri.ToString());
+        Assert.Equal(root + "backend-api/codex/models", connection.CodexModelsUri.ToString());
     }
 
     [Theory]

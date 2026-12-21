@@ -106,8 +106,10 @@ public sealed class TrayInstallationTests
         Assert.All(retained, file => Assert.Equal(file.Value, File.ReadAllBytes(file.Key)));
     }
 
-    [Fact]
-    public async Task Update_PublishesANewImmutableExecutableAndRepointsAutostart()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TrayVersionUpgrade_PublishesANewImmutableExecutableAndRepointsAutostart(bool legacyRecord)
     {
         using var environment = new SetupTestEnvironment();
         environment.WritePrivateProfile("https://provider.example.test", "synthetic-key");
@@ -115,7 +117,21 @@ public sealed class TrayInstallationTests
         Assert.True((await service.InstallTrayAsync(true, CancellationToken.None)).Success);
         var previous = ProviderLimitsTrayInstallation.InstalledExecutable(environment.Paths);
         var previousBytes = File.ReadAllBytes(previous);
-        File.AppendAllText(environment.ApplicationExecutable, " updated executable");
+        var settings = Path.Combine(environment.Paths.WorkingDirectory, "tray", "settings.json");
+        var record = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(settings))!.AsObject();
+        if (legacyRecord)
+        {
+            record.Remove("TrayVersion");
+            record.Remove("SetupVersion");
+            record.Remove("SetupSha256");
+        }
+        else
+        {
+            record["TrayVersion"] = ProviderLimitsTrayInstallation.CurrentTrayVersion - 1;
+        }
+
+        File.WriteAllText(settings, record.ToJsonString());
+        File.AppendAllText(environment.ApplicationExecutable, " updated tray executable");
         Assert.False((await service.DetectAsync(CancellationToken.None)).Tray.IsCurrent);
         Assert.True((await service.InstallTrayAsync(true, CancellationToken.None)).Success);
         var current = ProviderLimitsTrayInstallation.InstalledExecutable(environment.Paths);
@@ -123,6 +139,71 @@ public sealed class TrayInstallationTests
         Assert.Equal(previousBytes, File.ReadAllBytes(previous));
         Assert.Contains(current, environment.TrayStartup.Command);
         Assert.True((await service.DetectAsync(CancellationToken.None)).Tray.IsCurrent);
+    }
+
+    [Fact]
+    public async Task SetupOnlyUpdate_LeavesTheRunningTrayAndAutostartOnTheSameExecutable()
+    {
+        using var environment = new SetupTestEnvironment();
+        environment.WritePrivateProfile("https://provider.example.test", "synthetic-key");
+        var old = environment.CreateService(applicationVersion: new Version(1, 6, 12));
+        Assert.True((await old.InstallTrayAsync(true, CancellationToken.None)).Success);
+        var originalTray = ProviderLimitsTrayInstallation.InstalledExecutable(environment.Paths);
+        Assert.Equal(originalTray, ProviderLimitsTrayInstallation.InstalledSetupExecutable(environment.Paths));
+        var originalStartup = environment.TrayStartup.Command;
+        var startupWrites = environment.TrayStartup.Writes;
+        var stopRequests = 0;
+        ProviderLimitsTraySession? session = null;
+        session = ProviderLimitsTraySession.TryStart(environment.Paths, command =>
+        {
+            if (command == "stop")
+            {
+                Interlocked.Increment(ref stopRequests);
+                _ = Task.Run(async () => await session!.DisposeAsync());
+            }
+        });
+        Assert.NotNull(session);
+        await using (session)
+        {
+            File.AppendAllText(environment.ApplicationExecutable, " setup UI only");
+            var newer = environment.CreateService(applicationVersion: new Version(1, 6, 13));
+            Assert.True((await newer.RememberSetupForTrayAsync(CancellationToken.None))?.Success);
+            var currentSetup = ProviderLimitsTrayInstallation.InstalledSetupExecutable(environment.Paths);
+            Assert.NotEqual(originalTray, currentSetup);
+            Assert.Equal(File.ReadAllBytes(environment.ApplicationExecutable), File.ReadAllBytes(currentSetup));
+            Assert.True((await newer.InstallTrayAsync(true, CancellationToken.None)).Success);
+            var state = await newer.DetectAsync(CancellationToken.None);
+            Assert.True(state.Tray.IsCurrent);
+            Assert.True(state.Tray.IsRunning);
+            Assert.Equal(originalTray, ProviderLimitsTrayInstallation.InstalledExecutable(environment.Paths));
+            Assert.Equal(originalStartup, environment.TrayStartup.Command);
+            Assert.Equal(startupWrites, environment.TrayStartup.Writes);
+            Assert.Equal(0, stopRequests);
+
+            File.Copy(originalTray, environment.ApplicationExecutable, overwrite: true);
+            Assert.True((await old.RememberSetupForTrayAsync(CancellationToken.None))?.Success);
+            File.Delete(environment.ApplicationExecutable);
+            Assert.Equal(currentSetup, ProviderLimitsTrayInstallation.InstalledSetupExecutable(environment.Paths));
+        }
+    }
+
+    [Fact]
+    public async Task SetupLauncher_RejectsATamperedCachedExecutableWithoutObsoletingTheTray()
+    {
+        using var environment = new SetupTestEnvironment();
+        environment.WritePrivateProfile("https://provider.example.test", "synthetic-key");
+        var old = environment.CreateService(applicationVersion: new Version(1, 6, 12));
+        Assert.True((await old.InstallTrayAsync(false, CancellationToken.None)).Success);
+        File.AppendAllText(environment.ApplicationExecutable, " newer settings");
+        var newer = environment.CreateService(applicationVersion: new Version(1, 6, 13));
+        Assert.True((await newer.RememberSetupForTrayAsync(CancellationToken.None))?.Success);
+        var savedSetup = ProviderLimitsTrayInstallation.InstalledSetupExecutable(environment.Paths);
+        File.AppendAllText(savedSetup, " altered");
+
+        var error = Record.Exception(() => ProviderLimitsTrayInstallation.InstalledSetupExecutable(environment.Paths));
+        Assert.NotNull(error);
+        Assert.Contains("копия настроек недоступна или изменена", error.Message);
+        Assert.True((await newer.DetectAsync(CancellationToken.None)).Tray.IsCurrent);
     }
 
     [Fact]

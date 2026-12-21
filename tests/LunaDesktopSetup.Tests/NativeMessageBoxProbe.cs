@@ -10,6 +10,9 @@ namespace LunaDesktopSetup.Tests;
 internal sealed class NativeMessageBoxProbe : IDisposable
 {
     private const int CloseMessage = 0x0010;
+    private const int CommandMessage = 0x0111;
+    private const int YesButton = 6;
+    private const int NoButton = 7;
     private const uint OwnerWindow = 4;
     private const uint FirstChildWindow = 5;
     private const uint NextSiblingWindow = 2;
@@ -25,6 +28,7 @@ internal sealed class NativeMessageBoxProbe : IDisposable
     private Exception? failure;
     private uint uiThreadId;
     private int polling;
+    private int nextConfirmationButton = NoButton;
 
     public NativeMessageBoxProbe(Window window)
     {
@@ -51,6 +55,11 @@ internal sealed class NativeMessageBoxProbe : IDisposable
     }
 
     public bool OwnerEnabled => owner != IntPtr.Zero && IsWindowEnabled(owner);
+
+    public void AcceptNextConfirmation()
+    {
+        Interlocked.Exchange(ref nextConfirmationButton, YesButton);
+    }
 
     public void AssertHealthy()
     {
@@ -213,7 +222,10 @@ internal sealed class NativeMessageBoxProbe : IDisposable
             return;
         }
 
-        if (!PostMessage(dialog, CloseMessage, IntPtr.Zero, IntPtr.Zero))
+        var dismissed = GetDlgItem(dialog, NoButton) == IntPtr.Zero
+            ? PostMessage(dialog, CloseMessage, IntPtr.Zero, IntPtr.Zero)
+            : PostMessage(dialog, CommandMessage, new IntPtr(Interlocked.Exchange(ref nextConfirmationButton, NoButton)), IntPtr.Zero);
+        if (!dismissed)
         {
             RecordFailure(new InvalidOperationException("The test could not dismiss its owned native message box."));
         }
@@ -279,6 +291,9 @@ internal sealed class NativeMessageBoxProbe : IDisposable
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetLastActivePopup(IntPtr handle);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDlgItem(IntPtr dialog, int itemId);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

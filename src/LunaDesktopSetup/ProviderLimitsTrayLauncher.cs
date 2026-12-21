@@ -36,7 +36,8 @@ public static class ProviderLimitsTrayLauncher
 
     public static void OpenSetup()
     {
-        using var process = StartProcess(Environment.ProcessPath ?? throw new InvalidOperationException("Не удалось определить файл приложения настройки."), []);
+        var paths = DesktopSetupPaths.FromCurrentUser();
+        using var process = StartProcess(ProviderLimitsTrayInstallation.InstalledSetupExecutable(paths), []);
     }
 
     private static Process StartProcess(string executable, string[] arguments)

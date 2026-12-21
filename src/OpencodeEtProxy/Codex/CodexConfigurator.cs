@@ -36,7 +36,7 @@ public sealed class CodexConfigurator
         return Path.GetFullPath(home);
     }
 
-    public void Configure(string? home, Uri endpoint, string apiKey, string? model = null, string? reasoningEffort = null, bool activate = true)
+    public void Configure(string? home, Uri endpoint, string apiKey, string? model = null, string? reasoningEffort = null, bool activate = true, bool? configureModelCatalog = null)
     {
         diagnostics?.SetStage(DiagnosticStage.CodexPreflight);
         processChecker.EnsureStopped();
@@ -53,7 +53,7 @@ public sealed class CodexConfigurator
             diagnostics?.SetStage(DiagnosticStage.CodexConfigure, paths[1]);
             var env = ReadText(paths[1]);
             diagnostics?.SetStage(DiagnosticStage.CodexConfigure, paths[0]);
-            var nextConfig = (config with { Text = configEditor.Apply(config.Text, endpoint, model, reasoningEffort, activate) }).GetBytes();
+            var nextConfig = (config with { Text = configEditor.Apply(config.Text, endpoint, model, reasoningEffort, activate, configureModelCatalog) }).GetBytes();
             diagnostics?.SetStage(DiagnosticStage.CodexConfigure, paths[1]);
             var nextEnv = (env with { Text = envEditor.Apply(env.Text, apiKey) }).GetBytes();
             diagnostics?.SetStage(DiagnosticStage.CodexConfigure, paths[2]);
@@ -167,11 +167,26 @@ public sealed class CodexConfigurator
 
     public void ActivateProvider(string? home)
     {
+        UpdateConfig(home, configEditor.ActivateProvider);
+    }
+
+    public void UpdateModelCatalog(string? home, bool replaceLocalCatalog)
+    {
+        UpdateConfig(home, text => configEditor.UpdateModelCatalog(text, replaceLocalCatalog));
+    }
+
+    public void UseBundledModelCatalog(string? home)
+    {
+        UpdateConfig(home, configEditor.UseBundledModelCatalog);
+    }
+
+    private void UpdateConfig(string? home, Func<string, string> update)
+    {
         processChecker.EnsureStopped();
         var paths = Paths(ResolveHome(home));
         var snapshot = ReadSnapshot(paths);
         var config = ReadText(paths[0]);
-        var nextConfig = (config with { Text = configEditor.ActivateProvider(config.Text) }).GetBytes();
+        var nextConfig = (config with { Text = update(config.Text) }).GetBytes();
         var state = LoadState(paths);
         Transact(paths, snapshot, () =>
         {

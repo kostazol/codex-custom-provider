@@ -62,9 +62,9 @@ internal sealed class SetupTestEnvironment : IDisposable
 
     public string ApplicationExecutable => Path.Combine(Root, "CodexCustomProvider.exe");
 
-    public DesktopSetupService CreateService(bool captureDiagnostics = false)
+    public DesktopSetupService CreateService(bool captureDiagnostics = false, Version? applicationVersion = null)
     {
-        return new DesktopSetupService(Paths, DesktopLocator, ProcessChecker, ProcessRunner, new CodexLbClient(httpClient), () => new MemoryStream(payload, false), TrayStartup, () => ApplicationExecutable, captureDiagnostics);
+        return new DesktopSetupService(Paths, DesktopLocator, ProcessChecker, ProcessRunner, new CodexLbClient(httpClient), () => new MemoryStream(payload, false), TrayStartup, () => ApplicationExecutable, captureDiagnostics, applicationVersion);
     }
 
     public void WriteProvider(string baseUrl, string key)

@@ -11,6 +11,7 @@ public partial class MainWindow : Window
 {
     private readonly DesktopSetupService desktopSetupService;
     private readonly Func<CancellationToken, Task> startTray;
+    private readonly Func<CancellationToken, Task<DesktopSetupResult>> closeBlockingProcesses;
     private readonly string defaultServerAddress;
     private readonly CancellationTokenSource cancellationTokenSource = new();
     private CancellationTokenSource? stateRefreshCancellation;
@@ -31,9 +32,15 @@ public partial class MainWindow : Window
     }
 
     public MainWindow(DesktopSetupService desktopSetupService, Func<CancellationToken, Task> startTray, string settingsDirectory)
+        : this(desktopSetupService, startTray, settingsDirectory, desktopSetupService.CloseBlockingProcessesAsync)
+    {
+    }
+
+    internal MainWindow(DesktopSetupService desktopSetupService, Func<CancellationToken, Task> startTray, string settingsDirectory, Func<CancellationToken, Task<DesktopSetupResult>> closeBlockingProcesses)
     {
         this.desktopSetupService = desktopSetupService;
         this.startTray = startTray;
+        this.closeBlockingProcesses = closeBlockingProcesses;
         defaultServerAddress = ProviderConnectionSettings.ReadBaseUrl(settingsDirectory) ?? string.Empty;
         InitializeComponent();
         MaxWidth = SystemParameters.WorkArea.Width;
@@ -71,6 +78,13 @@ public partial class MainWindow : Window
             var result = await desktopSetupService.ApplyAsync(request, token);
             return request.InstallTray ? await StartInstalledTrayAsync(result, token) : result;
         }, progressMessage, true);
+    }
+
+    private async void UpdateModelCatalog_Click(object sender, RoutedEventArgs e)
+    {
+        var replaceLocalCatalog = state?.Provider.HasLocalCatalogOverride == true;
+        await RunOperationAsync((_, token) => desktopSetupService.UpdateModelCatalogAsync(replaceLocalCatalog, token),
+            "Обновляем каталог моделей…", false);
     }
 
     private async void InstallPlugin_Click(object sender, RoutedEventArgs e)
@@ -312,7 +326,25 @@ public partial class MainWindow : Window
         DesktopSetupResult? result = null;
         try
         {
-            result = await operation(request, cancellationTokenSource.Token);
+            var token = cancellationTokenSource.Token;
+            result = await operation(request, token);
+            if (result.RequiresDesktopClosed)
+            {
+                if (!ConfirmClosingCodex())
+                {
+                    ShowStatus(string.Empty, true);
+                    return;
+                }
+
+                ShowStatus("Закрываем ChatGPT Desktop и процессы Codex…", true);
+                result = await closeBlockingProcesses(token);
+                if (result.Success)
+                {
+                    ShowStatus(progressMessage, true);
+                    result = await operation(request, token);
+                }
+            }
+
             if (result.Success && providerSavedOnSuccess)
             {
                 ApiKeyInput.Clear();
@@ -349,6 +381,12 @@ public partial class MainWindow : Window
         }
     }
 
+    private bool ConfirmClosingCodex()
+    {
+        const string message = "Закрыть ChatGPT Desktop и процессы Codex в этом сеансе Windows, чтобы продолжить?\n\nЕсли они не закроются сами, утилита завершит их принудительно. Текущая работа в этих приложениях может прерваться.";
+        return MessageBox.Show(this, message, Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+    }
+
     private void RenderState(bool restoreInputs)
     {
         if (state is null)
@@ -358,7 +396,7 @@ public partial class MainWindow : Window
 
         DesktopStatus.Text = state.Desktop is null ? "ChatGPT Desktop не найден" : $"ChatGPT Desktop · {state.Desktop.Version}";
         GetDesktopButton.Visibility = state.Desktop is null ? Visibility.Visible : Visibility.Collapsed;
-        LifecycleStatus.Text = state.Desktop is null ? "Установите ChatGPT Desktop, затем повторите установку провайдера." : state.DesktopRunning ? "Для провайдера, ключа и полной очистки закройте Desktop. Плагином и индикатором можно управлять во время работы." : "Можно изменять провайдера и управлять плагином и индикатором.";
+        LifecycleStatus.Text = state.Desktop is null ? "Установите ChatGPT Desktop, затем повторите установку провайдера." : state.DesktopRunning ? "Для изменений провайдера и полной очистки утилита предложит закрыть Desktop и Codex." : "Можно изменять провайдера и управлять плагином и индикатором.";
         ProviderHeading.Text = state.Provider switch
         {
             { StatusKnown: false } => "Пользовательский провайдер (статус неизвестен)",
@@ -396,6 +434,7 @@ public partial class MainWindow : Window
             { IsRunning: true } => "Запущен без установки",
             _ => "Индикатор не установлен"
         };
+        InstallTrayButton.Visibility = state.Tray.IsCurrent ? Visibility.Collapsed : Visibility.Visible;
         InstallTrayButton.Content = state.Tray.IsInstalled ? "Обновить индикатор" : "Установить индикатор";
         if (restoreInputs || state.Tray.IsInstalled)
         {
@@ -474,6 +513,11 @@ public partial class MainWindow : Window
         var isActive = state?.Provider.IsActive == true;
         var hasAddressChanges = !SameServer(ServerAddress.Text, GetSavedServerAddress());
         var needsSave = !isConfigured || hasAddressChanges;
+        var needsCatalog = state?.Provider.NeedsCatalogUpgrade == true;
+        UpdateModelCatalogButton.Visibility = needsCatalog ? Visibility.Visible : Visibility.Collapsed;
+        UpdateModelCatalogButton.IsEnabled = canAct && needsCatalog && !hasAddressChanges;
+        var usesLocalCatalog = state?.Provider.HasLocalCatalogOverride == true;
+        UpdateModelCatalogButton.ToolTip = usesLocalCatalog ? "Отключить локальный файл каталога в пользовательском конфиге и получать модели с сервера провайдера." : "Настроить получение списка моделей с сохранённого сервера.";
         ApplyButton.Content = isConfigured ? "Сохранить изменения" : "Установить провайдера";
         ApplyButton.IsEnabled = canAct && needsSave;
         ApplyButton.ToolTip = needsSave ? "Применить адрес, ключ и выбранные компоненты лимитов." : "Адрес сервера уже сохранён.";
@@ -506,7 +550,7 @@ public partial class MainWindow : Window
         return plugin is { IsInstalled: true, AvailableVersion: not null } && plugin.InstalledVersion == plugin.AvailableVersion;
     }
 
-    private void ShowStatus(string message, bool success, string? diagnosticReport = null)
+    internal void ShowStatus(string message, bool success, string? diagnosticReport = null)
     {
         OperationStatus.Text = success ? message : string.Empty;
         OperationStatus.Visibility = success && !string.IsNullOrWhiteSpace(message) ? Visibility.Visible : Visibility.Hidden;

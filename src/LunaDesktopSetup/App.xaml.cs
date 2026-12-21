@@ -72,9 +72,14 @@ public partial class App : System.Windows.Application
         }
 
         var desktopSetupService = DesktopSetupService.Create(OpenPayload);
+        var traySetup = await desktopSetupService.RememberSetupForTrayAsync(CancellationToken.None);
         var window = new MainWindow(desktopSetupService);
         MainWindow = window;
         window.Show();
+        if (traySetup is { Success: false })
+        {
+            window.ShowStatus("Не удалось сохранить новую версию настроек для меню индикатора. " + traySetup.Message, false, traySetup.DiagnosticReport);
+        }
     }
 
     private async Task StopTrayAsync()

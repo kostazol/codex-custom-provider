@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Net;
 using OpencodeEtProxy.Codex;
 using OpencodeEtProxy.CodexLb;
@@ -21,6 +22,7 @@ public sealed class DesktopSetupService
     private readonly DesktopLifecycleJournal lifecycleJournal;
     private readonly ProviderLimitsTrayInstallation providerLimitsTrayInstallation;
     private readonly Func<string> applicationSource;
+    private readonly Version applicationVersion;
     private readonly bool captureDiagnostics;
     private readonly SemaphoreSlim mutation = new(1, 1);
     private readonly CodexEnvEditor codexEnvEditor = new();
@@ -29,7 +31,7 @@ public sealed class DesktopSetupService
     {
     }
 
-    public DesktopSetupService(DesktopSetupPaths paths, IDesktopLocator desktopLocator, ICodexProcessChecker processChecker, IProcessRunner processRunner, CodexLbClient codexLbClient, Func<Stream> openPayload, IProviderLimitsTrayStartup providerLimitsTrayStartup, Func<string> applicationSource, bool captureDiagnostics = false)
+    public DesktopSetupService(DesktopSetupPaths paths, IDesktopLocator desktopLocator, ICodexProcessChecker processChecker, IProcessRunner processRunner, CodexLbClient codexLbClient, Func<Stream> openPayload, IProviderLimitsTrayStartup providerLimitsTrayStartup, Func<string> applicationSource, bool captureDiagnostics = false, Version? applicationVersion = null)
     {
         ArgumentNullException.ThrowIfNull(paths);
         ArgumentNullException.ThrowIfNull(desktopLocator);
@@ -61,6 +63,7 @@ public sealed class DesktopSetupService
         lifecycleJournal = new DesktopLifecycleJournal(this.paths);
         providerLimitsTrayInstallation = new ProviderLimitsTrayInstallation(this.paths, providerLimitsTrayStartup);
         this.applicationSource = applicationSource;
+        this.applicationVersion = applicationVersion ?? typeof(DesktopSetupService).Assembly.GetName().Version!;
         this.captureDiagnostics = captureDiagnostics;
     }
 
@@ -147,7 +150,7 @@ public sealed class DesktopSetupService
         TraySetupState tray;
         try
         {
-            tray = providerLimitsTrayInstallation.ReadState(applicationSource());
+            tray = providerLimitsTrayInstallation.ReadState();
         }
         catch
         {
@@ -172,12 +175,119 @@ public sealed class DesktopSetupService
         {
             var connection = ParseConnection(request);
             var apiKey = ResolveKey(request);
-            await VerifyConnectionAsync(connection, apiKey, cancellationToken);
-            return new DesktopSetupResult(true, false, false, false, true, "Подключение проверено. Сервер принимает ключ и возвращает лимиты.");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            await codexLbClient.GetUsageAsync(connection.BaseUri, apiKey, timeout.Token);
+            try
+            {
+                var models = await codexLbClient.GetVisibleCodexModelsAsync(connection, apiKey, timeout.Token);
+                var astra = models.Contains("gpt-6.3-astra") ? "GPT-6.3 Astra доступна в каталоге." : "В каталоге для этого ключа GPT-6.3 Astra отсутствует среди доступных моделей.";
+                return new DesktopSetupResult(true, false, false, false, true, $"Подключение проверено. Доступных моделей Codex: {models.Count}. {astra}");
+            }
+            catch (Exception error) when (IsCatalogError(error, cancellationToken))
+            {
+                var catalogError = error switch
+                {
+                    HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } => "Сервер отклонил этот ключ для каталога моделей Codex.",
+                    HttpRequestException { StatusCode: HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed } => "Сервер не предоставляет каталог /backend-api/codex/models.",
+                    JsonException or InvalidDataException => "Сервер вернул каталог в формате, который Codex не поддерживает.",
+                    _ => "Не удалось получить каталог моделей Codex. Проверьте адрес сервера и повторите попытку."
+                };
+                return Failure(new DesktopSetupException($"Ключ принят, лимиты доступны. {catalogError}", error), "ReadModelCatalog") with { ConnectionVerified = true };
+            }
         }
         catch (Exception error)
         {
             return Failure(error);
+        }
+    }
+
+    public async Task<DesktopSetupResult> CloseBlockingProcessesAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Run(() => WindowsCodexProcessCloser.CloseAsync(processChecker, cancellationToken), cancellationToken);
+            return new DesktopSetupResult(true, false, false, false, false, "Процессы ChatGPT Desktop и Codex закрыты.");
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return Failure(error);
+        }
+    }
+
+    public async Task<DesktopSetupResult> UpdateModelCatalogAsync(bool replaceLocalCatalog, CancellationToken cancellationToken)
+    {
+        var stage = "Preflight";
+        if (!await mutation.WaitAsync(0, cancellationToken))
+        {
+            return new DesktopSetupResult(false, false, false, false, false, "Другая операция настройки ещё выполняется. Дождитесь её завершения.");
+        }
+
+        try
+        {
+            EnsureDesktopClosed(true);
+            stage = "WriteModelCatalog";
+            LunaPrivateProfile.RejectLinks(paths.WorkingDirectory);
+            Directory.CreateDirectory(paths.WorkingDirectory);
+            await using var operationLock = AcquireLock();
+            ValidateMainTargets();
+            if (lifecycleJournal.Exists)
+            {
+                throw new DesktopSetupException("Завершите предыдущее действие настройки перед обновлением каталога моделей.");
+            }
+
+            var provider = ReadProvider();
+            if (!provider.IsConfigured)
+            {
+                throw new DesktopSetupException("Сначала установите пользовательского провайдера.");
+            }
+
+            if (!provider.NeedsCatalogUpgrade)
+            {
+                return new DesktopSetupResult(true, false, false, false, false, "Каталог моделей уже настроен.");
+            }
+
+            if (provider.HasLocalCatalogOverride && !replaceLocalCatalog)
+            {
+                throw new DesktopSetupException("Обнаружен локальный каталог моделей. Снова нажмите «Обновить каталог моделей», чтобы переключиться на каталог провайдера.");
+            }
+
+            var apiKey = ReadMainKey();
+            if (!IsUsableKey(apiKey))
+            {
+                throw new DesktopSetupException("Сначала сохраните API-ключ этого провайдера.");
+            }
+
+            var connection = new CodexLbConnection(provider.BaseUrl!);
+            var configurator = new CodexConfigurator(null, null, processChecker);
+            try
+            {
+                await EnsureCatalogUsableAsync(connection, apiKey!, cancellationToken);
+            }
+            catch (Exception error) when (IsCatalogError(error, cancellationToken))
+            {
+                var message = "Каталог провайдера недоступен или не содержит доступных моделей.";
+                if (provider.HasManagedCatalogUrl && !provider.HasLocalCatalogOverride)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    configurator.UseBundledModelCatalog(paths.CodexHome);
+                    message += " Встроенный список восстановлен. Полностью закройте и снова откройте ChatGPT Desktop.";
+                }
+
+                return Failure(new DesktopSetupException(message, error), "ReadModelCatalog");
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            configurator.UpdateModelCatalog(paths.CodexHome, replaceLocalCatalog);
+            return new DesktopSetupResult(true, false, false, false, false, "Каталог моделей настроен. Откройте ChatGPT Desktop и проверьте список моделей.");
+        }
+        catch (Exception error)
+        {
+            return Failure(error, stage, allowDesktopClose: stage == "Preflight");
+        }
+        finally
+        {
+            mutation.Release();
         }
     }
 
@@ -225,8 +335,20 @@ public sealed class DesktopSetupService
                 throw new DesktopSetupException("Сначала сохраните ключ провайдера, затем установите индикатор.");
             }
 
-            await providerLimitsTrayInstallation.InstallAsync(applicationSource(), autoStart, cancellationToken);
+            await providerLimitsTrayInstallation.InstallAsync(applicationSource(), applicationVersion, autoStart, cancellationToken);
         }, "Индикатор лимитов установлен.", cancellationToken);
+    }
+
+    public async Task<DesktopSetupResult?> RememberSetupForTrayAsync(CancellationToken cancellationToken)
+    {
+        var source = applicationSource();
+        if (!providerLimitsTrayInstallation.HasInstallation || lifecycleJournal.Exists ||
+            string.Equals(Path.GetFileNameWithoutExtension(source), "dotnet", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return await ChangeTrayAsync(() => providerLimitsTrayInstallation.RememberSetupAsync(source, applicationVersion, cancellationToken), string.Empty, cancellationToken);
     }
 
     public Task<DesktopSetupResult> SetTrayAutoStartAsync(bool enabled, CancellationToken cancellationToken)
@@ -371,7 +493,7 @@ public sealed class DesktopSetupService
         }
         catch (Exception error)
         {
-            var failure = Failure(error, stage, operation);
+            var failure = Failure(error, stage, operation, allowDesktopClose: stage == "Preflight");
             var message = profileApplied ? "Ключ сохранён для указанного сервера. Завершение операции не удалось. Повторите сохранение ключа. " + failure.Message : failure.Message;
             return WithLogoutWarning(failure with
             {
@@ -447,10 +569,21 @@ public sealed class DesktopSetupService
 
             EnsureDesktopClosed(applyProvider);
             cancellationToken.ThrowIfCancellationRequested();
+            var usesBundledCatalog = false;
             if (applyProvider)
             {
+                try
+                {
+                    await EnsureCatalogUsableAsync(connection, apiKey, cancellationToken);
+                }
+                catch (Exception error) when (IsCatalogError(error, cancellationToken))
+                {
+                    usesBundledCatalog = true;
+                }
+
                 stage = "WriteProvider";
-                new CodexConfigurator(null, null, processChecker).Configure(paths.CodexHome, connection.CodexBaseUri, apiKey, null, null, request.ActivateProvider);
+                cancellationToken.ThrowIfCancellationRequested();
+                new CodexConfigurator(null, null, processChecker).Configure(paths.CodexHome, connection.CodexBaseUri, apiKey, activate: request.ActivateProvider, configureModelCatalog: !usesBundledCatalog);
                 providerApplied = true;
             }
 
@@ -472,13 +605,18 @@ public sealed class DesktopSetupService
             if (applyProvider && request.InstallTray)
             {
                 stage = "InstallTray";
-                await providerLimitsTrayInstallation.InstallAsync(applicationSource(), request.AutoStartTray, cancellationToken);
+                await providerLimitsTrayInstallation.InstallAsync(applicationSource(), applicationVersion, request.AutoStartTray, cancellationToken);
             }
 
             var message = applyProvider ? "Настройки провайдера сохранены. Запустите Desktop для их применения." : "Плагин лимитов установлен.";
             if (applyProvider && pluginInstalled)
             {
                 message = "Настройки провайдера сохранены, плагин лимитов установлен. Запустите Desktop для применения настроек.";
+            }
+
+            if (usesBundledCatalog)
+            {
+                message += " Каталог сервера не подтверждён.";
             }
 
             return WithLogoutWarning(new DesktopSetupResult(true, providerApplied, profileApplied, pluginInstalled, verified, message), logoutWarning);
@@ -496,7 +634,7 @@ public sealed class DesktopSetupService
                 completed.Add("Настройки просмотра лимитов сохранены.");
             }
 
-            var failure = Failure(error, stage, operation);
+            var failure = Failure(error, stage, operation, allowDesktopClose: stage == "Preflight");
             completed.Add(failure.Message);
             return WithLogoutWarning(failure with
             {
@@ -561,7 +699,7 @@ public sealed class DesktopSetupService
         }
         catch (Exception error)
         {
-            return Failure(error) with { PrivateProfileApplied = profileApplied, ConnectionVerified = verified };
+            return Failure(error, allowDesktopClose: !profileApplied) with { PrivateProfileApplied = profileApplied, ConnectionVerified = verified };
         }
     }
 
@@ -588,7 +726,7 @@ public sealed class DesktopSetupService
         }
         catch (Exception error)
         {
-            return Failure(error);
+            return Failure(error, allowDesktopClose: true);
         }
     }
 
@@ -596,7 +734,7 @@ public sealed class DesktopSetupService
     {
         if (lifecycleJournal.Exists && (!allowPendingRemoval || lifecycleJournal.Read().Action != DesktopLifecycleAction.RemovePlugin) || pluginPackage.HasPendingRecovery)
         {
-            throw new DesktopSetupException("Предыдущее изменение настроек не завершено. Закройте ChatGPT Desktop и повторите нужное действие.");
+            throw new DesktopSetupException("Предыдущее изменение настроек не завершено. Закройте ChatGPT Desktop и повторите нужное действие.") { RequiresDesktopClosed = true };
         }
 
         privateProfile.ValidateLiveRecovery();
@@ -840,6 +978,22 @@ public sealed class DesktopSetupService
         await codexLbClient.GetUsageAsync(connection.BaseUri, apiKey, timeout.Token);
     }
 
+    private async Task EnsureCatalogUsableAsync(CodexLbConnection connection, string apiKey, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
+        if ((await codexLbClient.GetVisibleCodexModelsAsync(connection, apiKey, timeout.Token)).Count == 0)
+        {
+            throw new InvalidDataException("The provider catalog has no visible API models.");
+        }
+    }
+
+    private static bool IsCatalogError(Exception error, CancellationToken cancellationToken)
+    {
+        return error is HttpRequestException or JsonException or InvalidDataException or IOException ||
+            error is OperationCanceledException && !cancellationToken.IsCancellationRequested;
+    }
+
     private ProviderSetupState ReadProvider()
     {
         var configPath = Path.Combine(paths.CodexHome, "config.toml");
@@ -852,8 +1006,19 @@ public sealed class DesktopSetupService
         var active = table.TryGetValue("model_provider", out var selected) && selected is "codex-lb";
         var configured = table.TryGetValue("model_providers", out var value) && value is TomlTable providers && providers.TryGetValue("codex-lb", out value) && value is TomlTable;
         var provider = configured ? (TomlTable)value! : null;
-        var baseUrl = provider?.TryGetValue("base_url", out var endpoint) == true && endpoint is string url ? new CodexLbConnection(url).BaseUri.AbsoluteUri.TrimEnd('/') : null;
-        return new ProviderSetupState(baseUrl, IsUsableKey(ReadMainKey()), configured && baseUrl is not null, active);
+        var connection = provider?.TryGetValue("base_url", out var endpoint) == true && endpoint is string url ? new CodexLbConnection(url) : null;
+        var hasLocalCatalog = table.TryGetValue("model_catalog_json", out var localCatalog) && localCatalog is string { Length: > 0 };
+        var catalogUrl = provider?.TryGetValue("model_catalog_url", out var catalog) == true ? catalog as string : null;
+        var hasManagedCatalog = connection is not null && string.Equals(catalogUrl, connection.CodexModelsUri.AbsoluteUri, StringComparison.Ordinal);
+        var discoveryEnabled = table.TryGetValue("features", out var featureSettings) && featureSettings is TomlTable features &&
+            features.TryGetValue("api_key_model_discovery", out var discovery) && discovery is true;
+        return new ProviderSetupState(connection?.BaseUri.AbsoluteUri.TrimEnd('/'), IsUsableKey(ReadMainKey()), configured && connection is not null, active)
+        {
+            HasLocalCatalogOverride = hasLocalCatalog,
+            HasManagedCatalogUrl = hasManagedCatalog,
+            NeedsCatalogUpgrade = connection is not null &&
+                (string.IsNullOrWhiteSpace(catalogUrl) || hasManagedCatalog && !hasLocalCatalog && !discoveryEnabled)
+        };
     }
 
     private string? ReadMainKey()
@@ -975,7 +1140,7 @@ public sealed class DesktopSetupService
         }
         catch (CodexProcessException error) when (error.Running)
         {
-            throw new DesktopSetupException(applyProvider ? "Не удалось сохранить настройки. Закройте ChatGPT Desktop и повторите сохранение." : "Не удалось установить плагин. Закройте ChatGPT Desktop и повторите установку.");
+            throw new DesktopSetupException(applyProvider ? "Не удалось сохранить настройки. Закройте ChatGPT Desktop и повторите сохранение." : "Не удалось установить плагин. Закройте ChatGPT Desktop и повторите установку.", error) { RequiresDesktopClosed = true };
         }
         catch (Exception error)
         {
@@ -999,7 +1164,7 @@ public sealed class DesktopSetupService
                 DesktopLifecycleAction.RemovePlugin => "Не удалось удалить плагин. Закройте ChatGPT Desktop и повторите удаление.",
                 _ => "Не удалось удалить настройки. Закройте ChatGPT Desktop и повторите удаление."
             };
-            throw new DesktopSetupException(message);
+            throw new DesktopSetupException(message, error) { RequiresDesktopClosed = true };
         }
         catch (Exception error)
         {
@@ -1034,7 +1199,7 @@ public sealed class DesktopSetupService
         };
     }
 
-    private DesktopSetupResult Failure(Exception error, string? stage = null, [CallerMemberName] string operation = "")
+    private DesktopSetupResult Failure(Exception error, string? stage = null, [CallerMemberName] string operation = "", bool allowDesktopClose = false)
     {
         var message = error switch
         {
@@ -1048,7 +1213,8 @@ public sealed class DesktopSetupService
 
         return new DesktopSetupResult(false, false, false, false, false, message)
         {
-            DiagnosticReport = captureDiagnostics ? DesktopSetupDiagnostics.TryFormat(operation, stage, error) : null
+            DiagnosticReport = captureDiagnostics ? DesktopSetupDiagnostics.TryFormat(operation, stage, error) : null,
+            RequiresDesktopClosed = allowDesktopClose && error is DesktopSetupException { RequiresDesktopClosed: true }
         };
     }
 

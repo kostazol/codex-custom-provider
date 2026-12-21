@@ -8,7 +8,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>CodexCustomProvider</AssemblyName>
     <RootNamespace>LunaDesktopSetup</RootNamespace>
-    <Version>1.6.9</Version>
+    <Version>1.6.14</Version>
     <Product>CodexCustomProvider</Product>
     <Description>Настройка пользовательского провайдера и плагина личных лимитов</Description>
     <PublishSingleFile>true</PublishSingleFile>
@@ -18,6 +18,7 @@
     <DebugType>embedded</DebugType>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="LunaDesktopSetup.Tests" />
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
     <ProjectReference Include="../LunaDesktopSetup.Core/LunaDesktopSetup.Core.csproj" />

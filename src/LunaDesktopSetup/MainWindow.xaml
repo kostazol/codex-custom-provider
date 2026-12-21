@@ -130,12 +130,23 @@
                   <TextBlock Text="{Binding}" TextWrapping="Wrap" TextAlignment="Center" />
                 </DataTemplate>
               </Grid.Resources>
-              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-              <Button x:Name="VerifyButton" Content="Проверить подключение" ContentTemplate="{StaticResource ActionButtonContent}" Click="Verify_Click" Margin="0,0,8,0" AutomationProperties.AutomationId="VerifyConnection" />
-              <Button x:Name="ApplyButton" Grid.Column="1" Content="Установить провайдера" ContentTemplate="{StaticResource ActionButtonContent}" Style="{StaticResource PrimaryButton}" Click="Apply_Click" Margin="0,0,8,0" ToolTipService.ShowOnDisabled="True" AutomationProperties.AutomationId="ApplyConnection" />
-              <Button x:Name="CancelChangesButton" Grid.Column="2" Content="Отменить изменения" ContentTemplate="{StaticResource ActionButtonContent}" Click="CancelChanges_Click" ToolTipService.ShowOnDisabled="True" AutomationProperties.AutomationId="CancelChanges" />
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="8" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="8" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+              </Grid.RowDefinitions>
+              <Button x:Name="VerifyButton" Content="Проверить подключение" ContentTemplate="{StaticResource ActionButtonContent}" Click="Verify_Click" AutomationProperties.AutomationId="VerifyConnection" />
+              <Button x:Name="ApplyButton" Grid.Column="2" Content="Установить провайдера" ContentTemplate="{StaticResource ActionButtonContent}" Style="{StaticResource PrimaryButton}" Click="Apply_Click" ToolTipService.ShowOnDisabled="True" AutomationProperties.AutomationId="ApplyConnection" />
+              <Button x:Name="CancelChangesButton" Grid.Column="4" Content="Отменить изменения" ContentTemplate="{StaticResource ActionButtonContent}" Click="CancelChanges_Click" ToolTipService.ShowOnDisabled="True" AutomationProperties.AutomationId="CancelChanges" />
+              <Button x:Name="ToggleProviderButton" Grid.Row="1" Content="Отключить провайдера" ContentTemplate="{StaticResource ActionButtonContent}" Click="ToggleProvider_Click" Margin="0,14,0,0" Visibility="Collapsed" ToolTipService.ShowOnDisabled="True" AutomationProperties.AutomationId="ToggleProvider" />
+              <Button x:Name="UpdateModelCatalogButton" Grid.Row="1" Grid.Column="2" Content="Обновить каталог моделей" ContentTemplate="{StaticResource ActionButtonContent}" Click="UpdateModelCatalog_Click" Margin="0,14,0,0" Visibility="Collapsed" ToolTipService.ShowOnDisabled="True" AutomationProperties.AutomationId="UpdateModelCatalog" />
             </Grid>
-            <Button x:Name="ToggleProviderButton" Content="Отключить провайдера" Click="ToggleProvider_Click" HorizontalAlignment="Left" Margin="0,14,0,0" Visibility="Collapsed" ToolTipService.ShowOnDisabled="True" AutomationProperties.AutomationId="ToggleProvider" />
           </StackPanel>
         </Border>
         <StackPanel Grid.Column="2" VerticalAlignment="Top">

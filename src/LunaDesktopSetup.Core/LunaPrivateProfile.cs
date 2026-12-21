@@ -38,7 +38,7 @@ internal sealed class LunaPrivateProfile
         var state = ReadRecovery();
         if (state.StagingHome is null)
         {
-            throw new DesktopSetupException("Предыдущее сохранение ключа не завершено. Закройте ChatGPT Desktop и повторите сохранение ключа.");
+            throw new DesktopSetupException("Предыдущее сохранение ключа не завершено. Закройте ChatGPT Desktop и повторите сохранение ключа.") { RequiresDesktopClosed = true };
         }
     }
 

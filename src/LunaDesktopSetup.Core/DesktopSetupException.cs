@@ -8,4 +8,5 @@ internal sealed class DesktopSetupException : Exception
     }
 
     public int? ExitCode { get; }
+    public bool RequiresDesktopClosed { get; init; }
 }

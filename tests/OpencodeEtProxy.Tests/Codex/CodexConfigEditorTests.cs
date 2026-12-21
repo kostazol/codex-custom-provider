@@ -100,6 +100,7 @@ public sealed class CodexConfigEditorTests
         Assert.Equal("high", model["model_reasoning_effort"]);
         Assert.Equal("openai", provider["name"]);
         Assert.Equal("http://localhost:8080/v1", provider["base_url"]);
+        Assert.Equal("http://localhost:8080/v1/models", provider["model_catalog_url"]);
         Assert.Equal("responses", provider["wire_api"]);
         Assert.Equal("CODEXLB_API_KEY", provider["env_key"]);
         Assert.Equal(true, provider["supports_websockets"]);
@@ -118,6 +119,7 @@ public sealed class CodexConfigEditorTests
 
         var result = editor.Apply(source, Endpoint, "gpt-5");
 
+        expected = expected.Replace("[profiles.work]", "model_catalog_url = \"http://localhost:8080/v1/models\"" + newline + "[profiles.work]");
         Assert.Equal(expected, result);
         editor.Validate(result, Endpoint, "gpt-5");
     }
@@ -272,5 +274,36 @@ public sealed class CodexConfigEditorTests
         Assert.Contains("model_reasoning_effort=\"high\" # effort", result);
         Assert.Contains("http_headers={ X='keep' }\n", result);
         editor.Validate(result, Endpoint, "gpt-5", "high");
+    }
+
+    [Fact]
+    public void Apply_HttpsKeepsAutomaticDiscoveryByDefaultAndRetargetsAnExplicitCatalog()
+    {
+        var endpoint = new Uri("https://gateway.example.test/team/backend-api/codex");
+        var initial = editor.Apply(string.Empty, endpoint);
+        Assert.DoesNotContain("model_catalog_url", initial);
+
+        var old = editor.Apply("# keep\r\n", Endpoint);
+        var updated = editor.Apply(old, endpoint);
+        Assert.StartsWith("# keep\r\n", updated);
+        Assert.Contains("model_catalog_url = \"https://gateway.example.test/team/backend-api/codex/models\"", updated);
+        Assert.DoesNotContain("localhost:8080", updated);
+        editor.Validate(updated, endpoint);
+        Assert.Equal(updated, editor.Apply(updated, endpoint));
+    }
+
+    [Fact]
+    public void Restore_LoopbackInstallationRestoresPreviousCatalogOverride()
+    {
+        const string original = "[model_providers.codex-lb]\nmodel_catalog_url = 'http://localhost:8080/catalog'\n";
+        var installed = editor.Apply(original, Endpoint);
+        var current = "extra = true\n" + installed;
+        var conflicts = new List<string>();
+        var restored = editor.Restore(original, installed, current, conflicts);
+
+        Assert.Empty(conflicts);
+        Assert.Contains("extra = true\n", restored);
+        Assert.Contains("http://localhost:8080/catalog", restored);
+        Assert.DoesNotContain("http://localhost:8080/v1/models", restored);
     }
 }

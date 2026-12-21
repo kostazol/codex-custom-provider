@@ -171,11 +171,18 @@ public sealed class DesktopSetupServiceTests
     }
 
     [Fact]
-    public async Task VerifyAsync_WhileDesktopRuns_PerformsOnlyReadOnlyUsageRequest()
+    public async Task VerifyAsync_WhileDesktopRuns_ChecksLimitsAndVisibleModelCatalogWithoutWriting()
     {
         using var environment = new SetupTestEnvironment();
         environment.ProcessChecker.Running = true;
-        var request = new DesktopSetupRequest("https://provider.example", "verification-key", false, true);
+        environment.HttpHandler.CatalogResponse = """
+            {"models":[
+                {"slug":"gpt-6.3-astra","visibility":"list","supported_in_api":true},
+                {"slug":"hidden","visibility":"hide","supported_in_api":true},
+                {"slug":"chatgpt-only","visibility":"list","supported_in_api":false}
+            ]}
+            """;
+        var request = new DesktopSetupRequest("https://provider.example/team", "verification-key", false, true);
 
         var result = await environment.CreateService().VerifyAsync(request, CancellationToken.None);
 
@@ -184,12 +191,55 @@ public sealed class DesktopSetupServiceTests
         Assert.False(result.ProviderApplied);
         Assert.False(result.PrivateProfileApplied);
         Assert.False(result.PluginInstalled);
-        Assert.Equal("https://provider.example/v1/usage", Assert.Single(environment.HttpHandler.Requests).AbsoluteUri);
-        Assert.Equal("verification-key", Assert.Single(environment.HttpHandler.Keys));
+        Assert.Equal(["https://provider.example/team/v1/usage", "https://provider.example/team/backend-api/codex/models"], environment.HttpHandler.Requests.Select(uri => uri.AbsoluteUri));
+        Assert.Equal(["verification-key", "verification-key"], environment.HttpHandler.Keys);
+        Assert.Contains("Доступных моделей Codex: 1.", result.Message);
+        Assert.Contains("GPT-6.3 Astra доступна", result.Message);
+        Assert.DoesNotContain("verification-key", result.Message);
         Assert.False(Directory.Exists(environment.Paths.CodexHome));
         Assert.False(Directory.Exists(environment.Paths.PrivateProfileHome));
         Assert.False(Directory.Exists(environment.Paths.WorkingDirectory));
         Assert.Empty(environment.ProcessRunner.Calls);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, """{"models":[{"slug":"gpt-6.3-astra","visibility":"hide","supported_in_api":true}]}""", true, "GPT-6.3 Astra отсутствует")]
+    [InlineData(HttpStatusCode.OK, """{"data":[]}""", false, "формате, который Codex не поддерживает")]
+    [InlineData(HttpStatusCode.Forbidden, "secret response body", false, "отклонил этот ключ для каталога")]
+    public async Task VerifyAsync_ReportsCatalogResultsSeparatelyFromUsage(HttpStatusCode status, string body, bool success, string message)
+    {
+        using var environment = new SetupTestEnvironment();
+        environment.HttpHandler.CatalogStatusCode = status;
+        environment.HttpHandler.CatalogResponse = body;
+
+        var result = await environment.CreateService().VerifyAsync(new DesktopSetupRequest("https://provider.example", "verification-key", false, false), CancellationToken.None);
+
+        Assert.Equal(success, result.Success);
+        Assert.True(result.ConnectionVerified);
+        Assert.Contains(message, result.Message);
+        Assert.DoesNotContain("secret response body", result.Message);
+    }
+
+    [Fact]
+    public async Task ApplyAsync_UpdatesExistingLoopbackCatalogWithoutChangingSavedModel()
+    {
+        const string endpoint = "http://localhost:2455";
+        using var environment = new SetupTestEnvironment();
+        environment.WriteProvider(endpoint, "saved-key");
+        var configPath = Path.Combine(environment.Paths.CodexHome, "config.toml");
+        var legacyConfig = File.ReadAllLines(configPath).Where(line => !line.StartsWith("model_catalog_url", StringComparison.Ordinal));
+        File.WriteAllLines(configPath, legacyConfig);
+        var service = environment.CreateService();
+
+        Assert.True((await service.DetectAsync(CancellationToken.None)).Provider.NeedsCatalogUpgrade);
+        var result = await service.ApplyAsync(new DesktopSetupRequest(endpoint, "", true, false), CancellationToken.None);
+
+        Assert.True(result.Success, result.Message);
+        Assert.False((await service.DetectAsync(CancellationToken.None)).Provider.NeedsCatalogUpgrade);
+        var config = Toml.ToModel(File.ReadAllText(configPath));
+        var provider = (TomlTable)((TomlTable)config["model_providers"])["codex-lb"];
+        Assert.Equal("http://localhost:2455/backend-api/codex/models", provider["model_catalog_url"]);
+        Assert.Equal("custom-model", config["model"]);
     }
 
     [Fact]
@@ -218,7 +268,7 @@ public sealed class DesktopSetupServiceTests
         Assert.Contains("OTHER_KEY=\"unchanged\"", dotenv);
         Assert.False(Directory.Exists(environment.Paths.PrivateProfileHome));
         Assert.Empty(environment.ProcessRunner.Calls);
-        Assert.Equal("saved-key", Assert.Single(environment.HttpHandler.Keys));
+        Assert.Equal(new[] { "saved-key", "saved-key" }, environment.HttpHandler.Keys);
     }
 
     [Fact]
@@ -286,6 +336,7 @@ public sealed class DesktopSetupServiceTests
         var result = await service.ApplyAsync(request, CancellationToken.None);
 
         Assert.False(result.Success);
+        Assert.True(result.RequiresDesktopClosed);
         Assert.Equal("Не удалось сохранить настройки. Закройте ChatGPT Desktop и повторите сохранение.", result.Message);
         Assert.False(result.ProviderApplied);
         Assert.False(result.PrivateProfileApplied);
@@ -425,7 +476,7 @@ public sealed class DesktopSetupServiceTests
         environment.WritePrivateProfile("https://old.example.test", "old-key");
         var previousSource = environment.WriteMarketplaceRegistration(false, false);
         var configPath = Path.Combine(environment.Paths.CodexHome, "config.toml");
-        var expectedConfig = new CodexConfigEditor().Apply(File.ReadAllText(configPath), new Uri("https://provider.example/backend-api/codex"), null, null, true);
+        var expectedConfig = new CodexConfigEditor().Apply(File.ReadAllText(configPath), new Uri("https://provider.example/backend-api/codex"), configureModelCatalog: true);
         environment.ProcessRunner.Handler = (call, cancellationToken) =>
         {
             cancellationToken.ThrowIfCancellationRequested();

@@ -98,6 +98,7 @@ public sealed class DesktopResetTests
         var blocked = await service.ResetAsync(CancellationToken.None);
 
         Assert.False(blocked.Success);
+        Assert.True(blocked.RequiresDesktopClosed);
         Assert.Contains("Закройте ChatGPT Desktop", blocked.Message);
         Assert.Equal(before.Keys.Order(), Directory.GetFiles(environment.Root, "*", SearchOption.AllDirectories).Order());
         foreach (var file in before)
@@ -146,7 +147,7 @@ public sealed class DesktopResetTests
         Assert.False(Directory.Exists(environment.Paths.PrivateProfileHome));
         var keyPath = Path.Combine(environment.Paths.CodexHome, ".env");
         Assert.Equal(saveAfterFailure ? "replacement-key" : null, new CodexEnvEditor().GetApiKey(File.ReadAllText(keyPath)));
-        Assert.Equal(saveAfterFailure ? 1 : 0, environment.HttpHandler.Requests.Count);
+        Assert.Equal(saveAfterFailure ? 2 : 0, environment.HttpHandler.Requests.Count);
         if (saveAfterFailure)
         {
             Assert.True((await service.ApplyAsync(new DesktopSetupRequest("https://replacement.example.test", "", true, false), CancellationToken.None)).Success);

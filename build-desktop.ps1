@@ -10,7 +10,7 @@ $env:DOTNET_CLI_HOME = Join-Path $utilityRoot '.local/sdk-home'
 $env:NUGET_PACKAGES = Join-Path $utilityRoot '.local/nuget/packages'
 $env:NUGET_HTTP_CACHE_PATH = Join-Path $utilityRoot '.local/nuget/http-cache'
 $env:NUGET_SCRATCH = Join-Path $utilityRoot '.local/nuget/scratch'
-$version = '1.6.9'
+$version = '1.6.14'
 $executableName = 'CodexCustomProvider.exe'
 if (-not $OutputDirectory) {
     $OutputDirectory = Join-Path $utilityRoot "dist/codex-custom-provider-$version-win-x64"

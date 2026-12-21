@@ -73,7 +73,7 @@ public sealed class InvocationDiagnostics(TextWriter? output = null, string? dir
 
     internal static T WithOwnedFields<T>(T error, IEnumerable<string> fields) where T : Exception
     {
-        string[] allowed = ["model", "model_provider", "model_reasoning_effort", "CODEXLB_API_KEY", .. new[] { "name", "base_url", "wire_api", "env_key", "supports_websockets", "requires_openai_auth" }.Select(key => "model_providers.codex-lb." + key)];
+        string[] allowed = ["model", "model_provider", "model_reasoning_effort", "CODEXLB_API_KEY", .. new[] { "name", "base_url", "model_catalog_url", "wire_api", "env_key", "supports_websockets", "requires_openai_auth" }.Select(key => "model_providers.codex-lb." + key)];
         OwnedFields.Add(error, fields.Where(field => allowed.Contains(field, StringComparer.Ordinal)).ToArray());
         return WithCode(error, DiagnosticCode.UninstallConflict);
     }

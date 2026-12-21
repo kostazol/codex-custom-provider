@@ -109,7 +109,7 @@ public sealed class ProviderSelectionTests
         var service = environment.CreateService();
         Assert.NotNull((await service.DetectAsync(CancellationToken.None)).Desktop);
         Assert.False((await service.DetectAsync(CancellationToken.None)).HasCustomSetup);
-        await new ProviderLimitsTrayInstallation(environment.Paths, environment.TrayStartup).InstallAsync(environment.ApplicationExecutable, false, CancellationToken.None);
+        await new ProviderLimitsTrayInstallation(environment.Paths, environment.TrayStartup).InstallAsync(environment.ApplicationExecutable, new Version(1, 6, 12), false, CancellationToken.None);
         Assert.True((await service.DetectAsync(CancellationToken.None)).HasCustomSetup);
         Assert.True((await service.RemoveTrayAsync(CancellationToken.None)).Success);
         Assert.False((await service.DetectAsync(CancellationToken.None)).HasCustomSetup);

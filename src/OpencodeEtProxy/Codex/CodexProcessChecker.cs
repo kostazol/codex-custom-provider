@@ -41,20 +41,22 @@ public sealed class CodexProcessChecker(Func<IEnumerable<CodexProcessInfo>>? enu
         }
     }
 
-    private bool IsClientProcess(string name)
+    public static bool IsWindowsClientProcess(string name)
     {
-        var isWindows = windows ?? OperatingSystem.IsWindows();
-        var comparison = isWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        if (isWindows && name.EndsWith(".exe", comparison))
+        if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
         {
             name = name[..^4];
         }
 
-        return name.Equals("codex", comparison) ||
-            name.Equals("Codex", comparison) ||
-            name.Equals("codex-app-server", comparison) ||
-            (isWindows && name.Equals("ChatGPT", comparison)) ||
-            (!isWindows && name is "Codex Helper" or "Codex Helper (GPU)" or "Codex Helper (Renderer)" or "Codex Helper (Plugin)");
+        return string.Equals(name, "ChatGPT", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "codex", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "codex-app-server", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool IsClientProcess(string name)
+    {
+        return (windows ?? OperatingSystem.IsWindows()) ? IsWindowsClientProcess(name) :
+            name is "codex" or "Codex" or "codex-app-server" or "Codex Helper" or "Codex Helper (GPU)" or "Codex Helper (Renderer)" or "Codex Helper (Plugin)";
     }
 
     private static IEnumerable<CodexProcessInfo> Enumerate()

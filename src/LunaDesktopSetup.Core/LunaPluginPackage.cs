@@ -205,7 +205,7 @@ internal sealed class LunaPluginPackage
     {
         if (HasPendingRecovery)
         {
-            throw new DesktopSetupException("Предыдущая установка плагина не завершена. Закройте ChatGPT Desktop и повторите установку.");
+            throw new DesktopSetupException("Предыдущая установка плагина не завершена. Закройте ChatGPT Desktop и повторите установку.") { RequiresDesktopClosed = true };
         }
 
         var version = ReadVersion();
@@ -223,7 +223,7 @@ internal sealed class LunaPluginPackage
 
             if (!HasCompletePackage(destination, version))
             {
-                throw new DesktopSetupException("Установленный пакет лимитов повреждён или неполон. Закройте ChatGPT Desktop и повторите установку для восстановления пакета.");
+                throw new DesktopSetupException("Установленный пакет лимитов повреждён или неполон. Закройте ChatGPT Desktop и повторите установку для восстановления пакета.") { RequiresDesktopClosed = true };
             }
         }
         else

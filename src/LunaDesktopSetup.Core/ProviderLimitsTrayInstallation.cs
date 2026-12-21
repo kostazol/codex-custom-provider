@@ -7,18 +7,26 @@ namespace LunaDesktopSetup.Core;
 
 public sealed class ProviderLimitsTrayInstallation
 {
+    // Increment when the --limits-tray runtime needs to be replaced, independently of the setup release.
+    public const int CurrentTrayVersion = 2;
+
+    private const int LegacyTrayVersion = 1;
     private const string Ownership = "CodexCustomProvider tray installation v1";
     private readonly DesktopSetupPaths paths;
     private readonly IProviderLimitsTrayStartup providerLimitsTrayStartup;
+    private readonly int trayVersion;
     private readonly AtomicFileWriter atomicFileWriter = new();
 
-    public ProviderLimitsTrayInstallation(DesktopSetupPaths paths, IProviderLimitsTrayStartup providerLimitsTrayStartup)
+    public ProviderLimitsTrayInstallation(DesktopSetupPaths paths, IProviderLimitsTrayStartup providerLimitsTrayStartup, int trayVersion = CurrentTrayVersion)
     {
         this.paths = paths;
         this.providerLimitsTrayStartup = providerLimitsTrayStartup;
+        this.trayVersion = trayVersion;
     }
 
-    public TraySetupState ReadState(string sourceExecutable)
+    public bool HasInstallation => File.Exists(SettingsPath(paths));
+
+    public TraySetupState ReadState()
     {
         var record = ReadRecord(paths);
         var running = ProviderLimitsTraySession.IsRunning(paths);
@@ -27,45 +35,108 @@ public sealed class ProviderLimitsTrayInstallation
             return new TraySetupState(false, running, false, false);
         }
 
+        var exists = HasTrayExecutable(record);
+        var command = ReadOwnedStartup();
+        return new TraySetupState(true, running, command is not null, exists && IsTrayVersionCurrent(record));
+    }
+
+    public async Task InstallAsync(string sourceExecutable, Version setupVersion, bool autoStart, CancellationToken cancellationToken)
+    {
+        var record = ReadRecord(paths);
+        ReadOwnedStartup();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var replaceTray = record is null || !HasTrayExecutable(record) || !IsTrayVersionCurrent(record);
+        var rememberSetup = ShouldRememberSetup(record, setupVersion);
+        if (replaceTray || rememberSetup)
+        {
+            var hash = await RetainExecutableAsync(sourceExecutable, cancellationToken);
+            var next = record ?? new ProviderLimitsTrayInstallationRecord(Ownership, hash);
+            if (replaceTray)
+            {
+                await ProviderLimitsTraySession.StopAsync(paths, cancellationToken);
+                next = next with { Sha256 = hash, TrayVersion = trayVersion };
+            }
+
+            if (rememberSetup)
+            {
+                next = next with { SetupSha256 = hash, SetupVersion = setupVersion };
+            }
+
+            WriteRecord(next);
+        }
+
+        SetAutoStart(autoStart);
+    }
+
+    public async Task RememberSetupAsync(string sourceExecutable, Version setupVersion, CancellationToken cancellationToken)
+    {
+        var record = ReadRecord(paths);
+        if (record is null || !ShouldRememberSetup(record, setupVersion))
+        {
+            return;
+        }
+
+        var hash = await RetainExecutableAsync(sourceExecutable, cancellationToken);
+        WriteRecord(record with { SetupSha256 = hash, SetupVersion = setupVersion });
+    }
+
+    private bool IsTrayVersionCurrent(ProviderLimitsTrayInstallationRecord record)
+    {
+        return (record.TrayVersion ?? LegacyTrayVersion) >= trayVersion;
+    }
+
+    private bool HasTrayExecutable(ProviderLimitsTrayInstallationRecord record)
+    {
         var executable = ExecutablePath(paths, record.Sha256);
         LunaPrivateProfile.RejectLinks(executable);
-        var exists = File.Exists(executable);
-        if (exists && Hash(File.ReadAllBytes(executable)) != record.Sha256)
+        if (!File.Exists(executable))
+        {
+            return false;
+        }
+
+        if (Hash(File.ReadAllBytes(executable)) != record.Sha256)
         {
             throw new DesktopSetupException("Файлы индикатора изменены вручную. Обратитесь за помощью перед обновлением.");
         }
 
-        var command = ReadOwnedStartup();
-        return new TraySetupState(true, running, command is not null, exists && File.Exists(sourceExecutable) && Hash(File.ReadAllBytes(sourceExecutable)) == record.Sha256);
+        return true;
     }
 
-    public async Task InstallAsync(string sourceExecutable, bool autoStart, CancellationToken cancellationToken)
+    private bool ShouldRememberSetup(ProviderLimitsTrayInstallationRecord? record, Version setupVersion)
     {
-        ReadRecord(paths);
-        ReadOwnedStartup();
-        cancellationToken.ThrowIfCancellationRequested();
+        return record?.SetupVersion is null || setupVersion > record.SetupVersion ||
+            setupVersion == record.SetupVersion && !HasVerifiedExecutable(paths, record.SetupSha256!);
+    }
+
+    private async Task<string> RetainExecutableAsync(string sourceExecutable, CancellationToken cancellationToken)
+    {
         var bytes = await File.ReadAllBytesAsync(sourceExecutable, cancellationToken);
         var hash = Hash(bytes);
         var executable = ExecutablePath(paths, hash);
         LunaPrivateProfile.RejectLinks(executable);
-        var storage = new SecureStorage();
-        storage.EnsureProtectedDirectory(Path.GetDirectoryName(executable)!);
         if (File.Exists(executable))
         {
             if (Hash(await File.ReadAllBytesAsync(executable, cancellationToken)) != hash)
             {
-                throw new DesktopSetupException("Файлы индикатора изменены вручную. Обратитесь за помощью перед обновлением.");
+                throw new DesktopSetupException("Сохранённый EXE изменён вручную. Обратитесь за помощью перед обновлением.");
             }
         }
         else
         {
+            new SecureStorage().EnsureProtectedDirectory(Path.GetDirectoryName(executable)!);
             atomicFileWriter.Write(executable, bytes, true);
         }
 
-        storage.EnsureProtectedDirectory(Path.GetDirectoryName(SettingsPath(paths))!);
-        atomicFileWriter.Write(SettingsPath(paths), JsonSerializer.SerializeToUtf8Bytes(new ProviderLimitsTrayInstallationRecord(Ownership, hash)), true);
-        SetAutoStart(autoStart);
-        await ProviderLimitsTraySession.StopAsync(paths, cancellationToken);
+        return hash;
+    }
+
+    private void WriteRecord(ProviderLimitsTrayInstallationRecord record)
+    {
+        var settings = SettingsPath(paths);
+        LunaPrivateProfile.RejectLinks(settings);
+        new SecureStorage().EnsureProtectedDirectory(Path.GetDirectoryName(settings)!);
+        atomicFileWriter.Write(settings, JsonSerializer.SerializeToUtf8Bytes(record), true);
     }
 
     public void SetAutoStart(bool enabled)
@@ -78,7 +149,11 @@ public sealed class ProviderLimitsTrayInstallation
         if (enabled)
         {
             var executable = InstalledExecutable(paths);
-            providerLimitsTrayStartup.WriteCommand("\"" + executable + "\" --limits-tray");
+            var command = "\"" + executable + "\" --limits-tray";
+            if (!string.Equals(command, previous, StringComparison.OrdinalIgnoreCase))
+            {
+                providerLimitsTrayStartup.WriteCommand(command);
+            }
         }
         else if (previous is not null)
         {
@@ -111,14 +186,31 @@ public sealed class ProviderLimitsTrayInstallation
     public static string InstalledExecutable(DesktopSetupPaths paths)
     {
         var record = ReadRecord(paths) ?? throw new DesktopSetupException("Сначала установите индикатор лимитов.");
-        var executable = ExecutablePath(paths, record.Sha256);
-        LunaPrivateProfile.RejectLinks(executable);
-        if (!File.Exists(executable) || Hash(File.ReadAllBytes(executable)) != record.Sha256)
+        if (!HasVerifiedExecutable(paths, record.Sha256))
         {
             throw new DesktopSetupException("Файлы индикатора недоступны или изменены. Повторите установку индикатора.");
         }
 
-        return executable;
+        return ExecutablePath(paths, record.Sha256);
+    }
+
+    public static string InstalledSetupExecutable(DesktopSetupPaths paths)
+    {
+        var record = ReadRecord(paths) ?? throw new DesktopSetupException("Сначала установите индикатор лимитов.");
+        var hash = record.SetupSha256 ?? record.Sha256;
+        if (!HasVerifiedExecutable(paths, hash))
+        {
+            throw new DesktopSetupException("Сохранённая копия настроек недоступна или изменена. Откройте свежий CodexCustomProvider.exe.");
+        }
+
+        return ExecutablePath(paths, hash);
+    }
+
+    private static bool HasVerifiedExecutable(DesktopSetupPaths paths, string hash)
+    {
+        var executable = ExecutablePath(paths, hash);
+        LunaPrivateProfile.RejectLinks(executable);
+        return File.Exists(executable) && Hash(File.ReadAllBytes(executable)) == hash;
     }
 
     private string? ReadOwnedStartup()
@@ -151,7 +243,8 @@ public sealed class ProviderLimitsTrayInstallation
         try
         {
             var record = JsonSerializer.Deserialize<ProviderLimitsTrayInstallationRecord>(File.ReadAllBytes(settings));
-            if (record is { Owner: Ownership, Sha256: not null } && Regex.IsMatch(record.Sha256, "^[0-9a-f]{64}$", RegexOptions.CultureInvariant))
+            if (record is { Owner: Ownership, TrayVersion: null or > 0 } && IsHash(record.Sha256) &&
+                (record.SetupVersion is null ? record.SetupSha256 is null : IsHash(record.SetupSha256)))
             {
                 return record;
             }
@@ -161,6 +254,11 @@ public sealed class ProviderLimitsTrayInstallation
         }
 
         throw new DesktopSetupException("Установочные данные индикатора изменены вручную. Обратитесь за помощью перед повторной настройкой.");
+    }
+
+    private static bool IsHash(string? value)
+    {
+        return value is not null && Regex.IsMatch(value, "^[0-9a-f]{64}$", RegexOptions.CultureInvariant);
     }
 
     private static string SettingsPath(DesktopSetupPaths paths)

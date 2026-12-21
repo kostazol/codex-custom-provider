@@ -1,6 +1,7 @@
 ﻿using Tomlyn;
 using Tomlyn.Model;
 using Tomlyn.Syntax;
+using OpencodeEtProxy.CodexLb;
 using OpencodeEtProxy.Diagnostics;
 
 namespace OpencodeEtProxy.Codex;
@@ -123,7 +124,7 @@ public sealed class CodexConfigEditor
             entries.AddRange(table.Items.Select(item => (Path: Path(table.Name).Concat(Path(item.Key)).ToArray(), Item: item)));
         }
 
-        string[][] owned = [["model"], ["model_provider"], ["model_reasoning_effort"], .. new[] { "name", "base_url", "wire_api", "env_key", "supports_websockets", "requires_openai_auth" }.Select(key => new[] { "model_providers", "codex-lb", key })];
+        string[][] owned = [["model"], ["model_provider"], ["model_reasoning_effort"], .. new[] { "name", "base_url", "model_catalog_url", "wire_api", "env_key", "supports_websockets", "requires_openai_auth" }.Select(key => new[] { "model_providers", "codex-lb", key })];
         var edits = new List<(int Offset, int Length, string Text)>();
         foreach (var path in owned)
         {
@@ -213,9 +214,92 @@ public sealed class CodexConfigEditor
         return value;
     }
 
-    public string Apply(string text, Uri endpoint, string? model = null, string? reasoningEffort = null, bool activate = true)
+    public string UpdateModelCatalog(string text, bool replaceLocalCatalog)
     {
-        return Process(text, endpoint, model, reasoningEffort, activate, false);
+        var bom = text.StartsWith('\uFEFF') ? "\uFEFF" : string.Empty;
+        var source = text[bom.Length..];
+        var document = Parse(source);
+        var config = Toml.ToModel(source);
+        if (Lookup(config, ["model_providers", "codex-lb", "base_url"]) is not string baseUrl)
+        {
+            throw new FormatException("The saved custom provider endpoint is missing.");
+        }
+
+        if (Lookup(config, ["model_catalog_json"]) is string { Length: > 0 })
+        {
+            if (!replaceLocalCatalog)
+            {
+                throw new InvalidOperationException("The configuration currently selects a local model catalog.");
+            }
+
+            var setting = document.KeyValues.Single(item => Path(item.Key).SequenceEqual(["model_catalog_json"]));
+            source = CommentSetting(source, setting);
+            document = Parse(source);
+        }
+
+        var catalogUrl = new CodexLbConnection(baseUrl).CodexModelsUri.AbsoluteUri;
+        var updated = EditSettings(source, document, [(["model_providers", "codex-lb", "model_catalog_url"], catalogUrl)], false);
+        return bom + EnableApiKeyModelDiscovery(updated);
+    }
+
+    public string UseBundledModelCatalog(string text)
+    {
+        var bom = text.StartsWith('\uFEFF') ? "\uFEFF" : string.Empty;
+        var source = text[bom.Length..];
+        var document = Parse(source);
+        var config = Toml.ToModel(source);
+        string[] provider = ["model_providers", "codex-lb"];
+        if (Lookup(config, [.. provider, "base_url"]) is not string baseUrl ||
+            !Equals(Lookup(config, [.. provider, "model_catalog_url"]), new CodexLbConnection(baseUrl).CodexModelsUri.AbsoluteUri))
+        {
+            return text;
+        }
+
+        return bom + CommentProviderCatalog(source, document);
+    }
+
+    private static string CommentProviderCatalog(string source, DocumentSyntax document)
+    {
+        string[] catalogPath = ["model_providers", "codex-lb", "model_catalog_url"];
+        var entries = document.KeyValues.Select(item => (Path: Path(item.Key), Item: item))
+            .Concat(document.Tables.SelectMany(table => table.Items.Select(item => (Path: Path(table.Name).Concat(Path(item.Key)).ToArray(), Item: item))));
+        var setting = entries.SingleOrDefault(entry => entry.Path.SequenceEqual(catalogPath)).Item
+            ?? throw new FormatException("Unsupported TOML model catalog setting.");
+        return CommentSetting(source, setting);
+    }
+
+    private static string CommentSetting(string source, KeyValueSyntax setting)
+    {
+        var start = LineStart(source, setting.Key!.Span.Start.Offset);
+        var end = source.IndexOf('\n', setting.Value!.Span.End.Offset + 1);
+        end = end < 0 ? source.Length : end;
+        var commented = "# " + source[start..end].Replace("\n", "\n# ", StringComparison.Ordinal);
+        return source[..start] + commented + source[end..];
+    }
+
+    private static string EnableApiKeyModelDiscovery(string source)
+    {
+        const string feature = "api_key_model_discovery";
+        var document = Parse(source);
+        if (document.KeyValues.FirstOrDefault(item => Path(item.Key).SequenceEqual(["features"]))?.Value is InlineTableSyntax inline)
+        {
+            var setting = inline.Items.Select(item => item.KeyValue).SingleOrDefault(item => item is not null && Path(item.Key).SequenceEqual([feature]));
+            if (setting?.Value is { } value)
+            {
+                return source.Remove(value.Span.Start.Offset, value.Span.End.Offset - value.Span.Start.Offset + 1)
+                    .Insert(value.Span.Start.Offset, "true");
+            }
+
+            var separator = !inline.Items.Any() ? "" : inline.Items.Last().Comma is null ? ", " : " ";
+            return source.Insert(inline.CloseBrace!.Span.Start.Offset, separator + feature + " = true");
+        }
+
+        return EditSettings(source, document, [(["features", feature], true)], false);
+    }
+
+    public string Apply(string text, Uri endpoint, string? model = null, string? reasoningEffort = null, bool activate = true, bool? configureModelCatalog = null)
+    {
+        return Process(text, endpoint, model, reasoningEffort, activate, false, configureModelCatalog);
     }
 
     public void Validate(string text, Uri endpoint, string? model = null, string? reasoningEffort = null, bool activate = true)
@@ -223,7 +307,7 @@ public sealed class CodexConfigEditor
         Process(text, endpoint, model, reasoningEffort, activate, true);
     }
 
-    private static string Process(string text, Uri endpoint, string? model, string? reasoningEffort, bool activate, bool validate)
+    private static string Process(string text, Uri endpoint, string? model, string? reasoningEffort, bool activate, bool validate, bool? configureModelCatalog = null)
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(endpoint);
@@ -239,7 +323,6 @@ public sealed class CodexConfigEditor
         var bom = text.StartsWith('\uFEFF') ? "\uFEFF" : string.Empty;
         var source = text[bom.Length..];
         var document = Parse(source);
-        var newline = source.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         var desired = new List<(string[] Path, object Value)>();
         if (activate)
         {
@@ -255,12 +338,39 @@ public sealed class CodexConfigEditor
         }
 
         string[] provider = ["model_providers", "codex-lb"];
+        var baseUrl = endpoint.AbsoluteUri.TrimEnd('/');
+        string[] catalogPath = [.. provider, "model_catalog_url"];
         desired.Add(([.. provider, "name"], "openai"));
-        desired.Add(([.. provider, "base_url"], endpoint.AbsoluteUri.TrimEnd('/')));
+        desired.Add(([.. provider, "base_url"], baseUrl));
+        var previous = Toml.ToModel(source);
+        var previousCatalog = Lookup(previous, catalogPath);
+        var addressChanged = !Equals(Lookup(previous, [.. provider, "base_url"]), baseUrl);
+        if (configureModelCatalog == false && addressChanged && previousCatalog is string { Length: > 0 })
+        {
+            source = CommentProviderCatalog(source, document);
+            document = Parse(source);
+        }
+
+        var shouldConfigureCatalog = configureModelCatalog != false &&
+            (string.IsNullOrWhiteSpace(previousCatalog as string)
+                ? configureModelCatalog == true || endpoint.Scheme == Uri.UriSchemeHttp && endpoint.IsLoopback
+                : addressChanged);
+        if (shouldConfigureCatalog)
+        {
+            desired.Add((catalogPath, CodexLbConnection.GetCodexModelsUri(endpoint).AbsoluteUri));
+        }
         desired.Add(([.. provider, "wire_api"], "responses"));
         desired.Add(([.. provider, "env_key"], "CODEXLB_API_KEY"));
         desired.Add(([.. provider, "supports_websockets"], true));
         desired.Add(([.. provider, "requires_openai_auth"], false));
+        var updated = EditSettings(source, document, desired, validate);
+        return bom + (configureModelCatalog == true ? EnableApiKeyModelDiscovery(updated) : updated);
+    }
+
+    private static string EditSettings(string source, DocumentSyntax document, IReadOnlyList<(string[] Path, object Value)> desired, bool validate)
+    {
+        string[] provider = ["model_providers", "codex-lb"];
+        var newline = source.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         var entries = new List<(string[] Path, KeyValueSyntax Item)>();
         var tables = document.Tables.ToArray();
         var contexts = new List<(string[] Path, int Offset)> { ([], tables.Length == 0 ? source.Length : LineStart(source, tables[0].Span.Start.Offset)) };
@@ -352,7 +462,9 @@ public sealed class CodexConfigEditor
                 }
                 else
                 {
-                    var context = isProvider ? providerContext : contexts[0];
+                    var context = isProvider ? providerContext : contexts
+                        .Where(candidate => Prefix(candidate.Path, value.Path))
+                        .MaxBy(candidate => candidate.Path.Length);
                     var key = string.Join(".", value.Path.Skip(context.Path.Length));
                     insertions[context.Offset] = insertions.GetValueOrDefault(context.Offset, string.Empty) + key + " = " + literal + newline;
                 }
@@ -382,7 +494,7 @@ public sealed class CodexConfigEditor
         }
 
         Parse(source);
-        return bom + source;
+        return source;
     }
 
     private static DocumentSyntax Parse(string text)
