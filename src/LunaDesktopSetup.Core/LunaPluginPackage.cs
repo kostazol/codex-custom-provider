@@ -547,7 +547,7 @@ internal sealed class LunaPluginPackage
                 return null;
             }
 
-            throw new DesktopSetupException(arguments.Contains("remove") ? "Не удалось удалить плагин лимитов. Повторите удаление настроек." : "Не удалось установить плагин лимитов. Повторите установку.");
+            throw new DesktopSetupException(arguments.Contains("remove") ? "Не удалось удалить плагин лимитов. Повторите удаление настроек." : "Не удалось установить плагин лимитов. Повторите установку.", exitCode: result.ExitCode);
         }
 
         using var output = JsonDocument.Parse(result.StandardOutput);

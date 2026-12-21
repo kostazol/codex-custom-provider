@@ -199,9 +199,10 @@ public partial class MainWindow : Window
         await RunOperationAsync(async (_, cancellationToken) =>
         {
             var result = await desktopSetupService.ResetAsync(cancellationToken);
-            if (result.Success)
+            if (result.Success || result.RequiresManualLogout)
             {
                 InstallPluginOption.IsChecked = false;
+                savedInstallPluginOption = false;
             }
 
             return result;
@@ -308,9 +309,10 @@ public partial class MainWindow : Window
         };
         SetBusy(true);
         ShowStatus(progressMessage, true);
+        DesktopSetupResult? result = null;
         try
         {
-            var result = await operation(request, cancellationTokenSource.Token);
+            result = await operation(request, cancellationTokenSource.Token);
             if (result.Success && providerSavedOnSuccess)
             {
                 ApiKeyInput.Clear();
@@ -324,7 +326,7 @@ public partial class MainWindow : Window
             ShowStatus("Проверяем состояние ChatGPT Desktop…", true);
             state = await desktopSetupService.DetectAsync(cancellationTokenSource.Token);
             RenderState(result.Success && providerSavedOnSuccess);
-            ShowStatus(result.Message, result.Success);
+            ShowStatus(result.Message, result.Success && !result.RequiresManualLogout, result.DiagnosticReport);
         }
         catch (OperationCanceledException)
         {
@@ -332,7 +334,14 @@ public partial class MainWindow : Window
         }
         catch
         {
-            ShowStatus("Не удалось завершить операцию. Проверьте сохранённые настройки перед повторной попыткой.", false);
+            if (result is { Success: false } or { RequiresManualLogout: true })
+            {
+                ShowStatus(result.Message, false, result.DiagnosticReport);
+            }
+            else
+            {
+                ShowStatus("Не удалось завершить операцию. Проверьте сохранённые настройки перед повторной попыткой.", false);
+            }
         }
         finally
         {
@@ -497,13 +506,21 @@ public partial class MainWindow : Window
         return plugin is { IsInstalled: true, AvailableVersion: not null } && plugin.InstalledVersion == plugin.AvailableVersion;
     }
 
-    private void ShowStatus(string message, bool success)
+    private void ShowStatus(string message, bool success, string? diagnosticReport = null)
     {
         OperationStatus.Text = success ? message : string.Empty;
         OperationStatus.Visibility = success && !string.IsNullOrWhiteSpace(message) ? Visibility.Visible : Visibility.Hidden;
         if (!success)
         {
-            MessageBox.Show(this, message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (string.IsNullOrWhiteSpace(diagnosticReport))
+            {
+                MessageBox.Show(this, message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            else
+            {
+                var dialog = new SetupErrorDialog(message, diagnosticReport) { Owner = this };
+                dialog.ShowDialog();
+            }
         }
     }
 

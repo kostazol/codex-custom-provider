@@ -302,6 +302,44 @@ public sealed class MainWindowRefreshTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DiagnosticDialog_CopiesDisplayedReport(bool clipboardBusy)
+    {
+        RunOnDispatcher(() =>
+        {
+            const string report = "Operation: InstallProvider\r\nStage: InstallPlugin\r\nWin32 code: 5";
+            var copied = new List<string>();
+            var dialog = new SetupErrorDialog("Настройки провайдера сохранены.", report, text =>
+            {
+                if (clipboardBusy && copied.Count == 0)
+                {
+                    copied.Add(string.Empty);
+                    throw new System.Runtime.InteropServices.ExternalException();
+                }
+
+                copied.Add(text);
+            });
+            var reportBox = (TextBox)dialog.FindName("Report");
+            var copy = (Button)dialog.FindName("CopyButton");
+            var status = (TextBlock)dialog.FindName("CopyStatus");
+
+            Assert.True(reportBox.IsReadOnly);
+            Assert.Equal(report, reportBox.Text);
+            copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (clipboardBusy)
+            {
+                Assert.Contains("Буфер обмена занят", status.Text);
+                copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+
+            Assert.Equal(report, copied.Last());
+            Assert.Equal("Скопировано", status.Text);
+            return Task.CompletedTask;
+        });
+    }
+
     private static void NotifyActivated(MainWindow window)
     {
         typeof(Window).GetMethod("OnActivated", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [EventArgs.Empty]);

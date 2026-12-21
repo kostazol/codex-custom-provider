@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using System.Net;
 using OpencodeEtProxy.Codex;
 using OpencodeEtProxy.CodexLb;
@@ -19,6 +21,7 @@ public sealed class DesktopSetupService
     private readonly DesktopLifecycleJournal lifecycleJournal;
     private readonly ProviderLimitsTrayInstallation providerLimitsTrayInstallation;
     private readonly Func<string> applicationSource;
+    private readonly bool captureDiagnostics;
     private readonly SemaphoreSlim mutation = new(1, 1);
     private readonly CodexEnvEditor codexEnvEditor = new();
 
@@ -26,7 +29,7 @@ public sealed class DesktopSetupService
     {
     }
 
-    public DesktopSetupService(DesktopSetupPaths paths, IDesktopLocator desktopLocator, ICodexProcessChecker processChecker, IProcessRunner processRunner, CodexLbClient codexLbClient, Func<Stream> openPayload, IProviderLimitsTrayStartup providerLimitsTrayStartup, Func<string> applicationSource)
+    public DesktopSetupService(DesktopSetupPaths paths, IDesktopLocator desktopLocator, ICodexProcessChecker processChecker, IProcessRunner processRunner, CodexLbClient codexLbClient, Func<Stream> openPayload, IProviderLimitsTrayStartup providerLimitsTrayStartup, Func<string> applicationSource, bool captureDiagnostics = false)
     {
         ArgumentNullException.ThrowIfNull(paths);
         ArgumentNullException.ThrowIfNull(desktopLocator);
@@ -58,6 +61,7 @@ public sealed class DesktopSetupService
         lifecycleJournal = new DesktopLifecycleJournal(this.paths);
         providerLimitsTrayInstallation = new ProviderLimitsTrayInstallation(this.paths, providerLimitsTrayStartup);
         this.applicationSource = applicationSource;
+        this.captureDiagnostics = captureDiagnostics;
     }
 
 
@@ -65,7 +69,9 @@ public sealed class DesktopSetupService
     {
         var processRunner = new SystemProcessRunner();
         var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-        return new DesktopSetupService(DesktopSetupPaths.FromCurrentUser(), new WindowsDesktopLocator(processRunner), new CodexProcessChecker(), processRunner, new CodexLbClient(httpClient), openPayload);
+        var paths = DesktopSetupPaths.FromCurrentUser();
+        return new DesktopSetupService(paths, new WindowsDesktopLocator(processRunner), new CodexProcessChecker(), processRunner, new CodexLbClient(httpClient), openPayload,
+            new WindowsProviderLimitsTrayStartup(), () => Environment.ProcessPath ?? string.Empty, captureDiagnostics: true);
     }
 
     public async Task<DesktopSetupState> DetectAsync(CancellationToken cancellationToken)
@@ -171,7 +177,7 @@ public sealed class DesktopSetupService
         }
         catch (Exception error)
         {
-            return new DesktopSetupResult(false, false, false, false, false, DescribeError(error));
+            return Failure(error);
         }
     }
 
@@ -260,7 +266,7 @@ public sealed class DesktopSetupService
         }
         catch (Exception error)
         {
-            return new DesktopSetupResult(false, false, false, false, false, DescribeError(error));
+            return Failure(error);
         }
         finally
         {
@@ -270,6 +276,9 @@ public sealed class DesktopSetupService
 
     private async Task<DesktopSetupResult> ChangeLifecycleAsync(DesktopLifecycleAction action, DesktopSetupRequest? request, CancellationToken cancellationToken)
     {
+        var operation = action.ToString();
+        var stage = "Preflight";
+        DesktopSetupResult? logoutWarning = null;
         var profileApplied = false;
         var verified = false;
         if (!await mutation.WaitAsync(0, cancellationToken))
@@ -290,13 +299,25 @@ public sealed class DesktopSetupService
             Directory.CreateDirectory(paths.WorkingDirectory);
             await using var operationLock = AcquireLock();
             EnsureDesktopClosedForLifecycle(action);
-            await CompletePendingAsync(desktop, cancellationToken);
+            stage = "ResumePreviousAction";
+            var previousLogoutError = await CompletePendingAsync(desktop, cancellationToken);
+            if (previousLogoutError is not null)
+            {
+                if (action == DesktopLifecycleAction.FullCleanup)
+                {
+                    return CleanupWithManualLogout(previousLogoutError, stage, operation);
+                }
+
+                logoutWarning = Failure(previousLogoutError, stage, operation);
+            }
+            stage = "CleanUnusedPackages";
             pluginPackage.CleanupUnusedPackages();
             if (action == DesktopLifecycleAction.FullCleanup && desktop is null)
             {
                 throw new DesktopSetupException("Для полной очистки требуется ChatGPT Desktop. Установите приложение и повторите действие.");
             }
 
+            stage = "PrepareAction";
             if (action == DesktopLifecycleAction.SaveKey)
             {
                 var connection = ParseConnection(request!);
@@ -305,9 +326,11 @@ public sealed class DesktopSetupService
                 var provider = ReadProvider();
                 var syncProviderKey = provider.IsConfigured && SameEndpoint(provider.BaseUrl, connection.BaseUri.AbsoluteUri);
                 ValidateMainTargets();
+                stage = "VerifyConnection";
                 await VerifyConnectionAsync(connection, apiKey, cancellationToken);
                 verified = true;
                 EnsureDesktopClosedForLifecycle(action);
+                stage = "SaveKey";
                 lifecycleJournal.Begin(action, syncProviderKey);
                 privateProfile.Save(connection.BaseUri.AbsoluteUri.TrimEnd('/'), apiKey);
                 profileApplied = true;
@@ -329,7 +352,13 @@ public sealed class DesktopSetupService
                 lifecycleJournal.Begin(action, false);
             }
 
-            await CompletePendingAsync(desktop, cancellationToken);
+            stage = "CompleteAction";
+            var logoutError = await CompletePendingAsync(desktop, cancellationToken);
+            if (logoutError is not null)
+            {
+                return CleanupWithManualLogout(logoutError, stage, operation);
+            }
+
             var message = action switch
             {
                 DesktopLifecycleAction.SaveKey => "Ключ сохранён для указанного сервера.",
@@ -338,12 +367,18 @@ public sealed class DesktopSetupService
                 DesktopLifecycleAction.EnableProvider => "Пользовательский провайдер включён. Используются сохранённые адрес и ключ.",
                 _ => "Полная очистка завершена. Включён штатный провайдер OpenAI, выполнен выход из аккаунта Desktop."
             };
-            return new DesktopSetupResult(true, false, profileApplied, false, verified, message);
+            return WithLogoutWarning(new DesktopSetupResult(true, false, profileApplied, false, verified, message), logoutWarning);
         }
         catch (Exception error)
         {
-            var message = profileApplied ? "Ключ сохранён для указанного сервера. Завершение операции не удалось. Повторите сохранение ключа. " + DescribeError(error) : DescribeError(error);
-            return new DesktopSetupResult(false, false, profileApplied, false, verified, message);
+            var failure = Failure(error, stage, operation);
+            var message = profileApplied ? "Ключ сохранён для указанного сервера. Завершение операции не удалось. Повторите сохранение ключа. " + failure.Message : failure.Message;
+            return WithLogoutWarning(failure with
+            {
+                PrivateProfileApplied = profileApplied,
+                ConnectionVerified = verified,
+                Message = message
+            }, logoutWarning);
         }
         finally
         {
@@ -353,6 +388,9 @@ public sealed class DesktopSetupService
 
     private async Task<DesktopSetupResult> MutateAsync(DesktopSetupRequest request, bool applyProvider, CancellationToken cancellationToken)
     {
+        var operation = applyProvider ? "InstallProvider" : "InstallPlugin";
+        var stage = "Preflight";
+        DesktopSetupResult? logoutWarning = null;
         var providerApplied = false;
         var profileApplied = false;
         var pluginInstalled = false;
@@ -378,14 +416,22 @@ public sealed class DesktopSetupService
             EnsureDesktopClosed(applyProvider);
             if (lifecycleJournal.Exists)
             {
-                await CompletePendingAsync(desktop, cancellationToken);
+                stage = "ResumePreviousAction";
+                var logoutError = await CompletePendingAsync(desktop, cancellationToken);
+                if (logoutError is not null)
+                {
+                    logoutWarning = Failure(logoutError, stage, operation);
+                }
             }
 
+            stage = "RecoverPlugin";
             pluginPackage.RecoverPending();
             pluginPackage.CleanupUnusedPackages();
+            stage = "VerifyConnection";
             var apiKey = ResolveKey(request);
             await VerifyConnectionAsync(connection, apiKey, cancellationToken);
             verified = true;
+            stage = "ValidateTargets";
             var installPlugin = !applyProvider || request.InstallPlugin;
             var syncProfile = installPlugin || (applyProvider && request.InstallTray) || Directory.Exists(paths.PrivateProfileHome);
             if (syncProfile)
@@ -403,12 +449,14 @@ public sealed class DesktopSetupService
             cancellationToken.ThrowIfCancellationRequested();
             if (applyProvider)
             {
+                stage = "WriteProvider";
                 new CodexConfigurator(null, null, processChecker).Configure(paths.CodexHome, connection.CodexBaseUri, apiKey, null, null, request.ActivateProvider);
                 providerApplied = true;
             }
 
             if (syncProfile)
             {
+                stage = "SaveLimitsProfile";
                 privateProfile.Save(connection.BaseUri.AbsoluteUri.TrimEnd('/'), apiKey);
                 profileApplied = true;
             }
@@ -416,12 +464,14 @@ public sealed class DesktopSetupService
             if (installPlugin)
             {
                 EnsureDesktopClosed(applyProvider);
+                stage = "InstallPlugin";
                 await pluginPackage.InstallAsync(desktop, cancellationToken);
                 pluginInstalled = true;
             }
 
             if (applyProvider && request.InstallTray)
             {
+                stage = "InstallTray";
                 await providerLimitsTrayInstallation.InstallAsync(applicationSource(), request.AutoStartTray, cancellationToken);
             }
 
@@ -431,7 +481,7 @@ public sealed class DesktopSetupService
                 message = "Настройки провайдера сохранены, плагин лимитов установлен. Запустите Desktop для применения настроек.";
             }
 
-            return new DesktopSetupResult(true, providerApplied, profileApplied, pluginInstalled, verified, message);
+            return WithLogoutWarning(new DesktopSetupResult(true, providerApplied, profileApplied, pluginInstalled, verified, message), logoutWarning);
         }
         catch (Exception error)
         {
@@ -446,8 +496,16 @@ public sealed class DesktopSetupService
                 completed.Add("Настройки просмотра лимитов сохранены.");
             }
 
-            completed.Add(DescribeError(error));
-            return new DesktopSetupResult(false, providerApplied, profileApplied, pluginInstalled, verified, string.Join(" ", completed));
+            var failure = Failure(error, stage, operation);
+            completed.Add(failure.Message);
+            return WithLogoutWarning(failure with
+            {
+                ProviderApplied = providerApplied,
+                PrivateProfileApplied = profileApplied,
+                PluginInstalled = pluginInstalled,
+                ConnectionVerified = verified,
+                Message = string.Join(" ", completed)
+            }, logoutWarning);
         }
         finally
         {
@@ -503,7 +561,7 @@ public sealed class DesktopSetupService
         }
         catch (Exception error)
         {
-            return new DesktopSetupResult(false, false, profileApplied, false, verified, DescribeError(error));
+            return Failure(error) with { PrivateProfileApplied = profileApplied, ConnectionVerified = verified };
         }
     }
 
@@ -530,7 +588,7 @@ public sealed class DesktopSetupService
         }
         catch (Exception error)
         {
-            return new DesktopSetupResult(false, false, false, false, false, DescribeError(error));
+            return Failure(error);
         }
     }
 
@@ -550,19 +608,26 @@ public sealed class DesktopSetupService
         {
             return new FileStream(Path.Combine(paths.WorkingDirectory, "setup.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
-        catch (IOException)
+        catch (IOException error)
         {
-            throw new DesktopSetupException("Другое окно приложения уже применяет настройки. Дождитесь завершения операции и повторите попытку.");
+            throw new DesktopSetupException("Другое окно приложения уже применяет настройки. Дождитесь завершения операции и повторите попытку.", error);
         }
     }
 
-    private async Task CompletePendingAsync(DesktopInstallation? desktop, CancellationToken cancellationToken)
+    private DesktopSetupResult CleanupWithManualLogout(DesktopSetupException error, string stage, string operation)
+    {
+        var failure = Failure(error, stage, operation);
+        return failure with { Message = "Настройки провайдера и лимитов удалены. " + failure.Message, RequiresManualLogout = true };
+    }
+
+    private async Task<DesktopSetupException?> CompletePendingAsync(DesktopInstallation? desktop, CancellationToken cancellationToken)
     {
         if (!lifecycleJournal.Exists)
         {
-            return;
+            return null;
         }
 
+        DesktopSetupException? logoutError = null;
         var intent = lifecycleJournal.Read();
         EnsureDesktopClosedForLifecycle(intent.Action);
         ValidateMainTargets();
@@ -592,13 +657,14 @@ public sealed class DesktopSetupService
         }
         else
         {
-            await CompleteResetAsync(desktop, intent.Action == DesktopLifecycleAction.FullCleanup, cancellationToken);
+            logoutError = await CompleteResetAsync(desktop, intent.Action == DesktopLifecycleAction.FullCleanup, cancellationToken);
         }
 
         lifecycleJournal.Complete();
+        return logoutError;
     }
 
-    private async Task CompleteResetAsync(DesktopInstallation? desktop, bool logout, CancellationToken cancellationToken)
+    private async Task<DesktopSetupException?> CompleteResetAsync(DesktopInstallation? desktop, bool logout, CancellationToken cancellationToken)
     {
         if (logout && desktop is null)
         {
@@ -615,9 +681,9 @@ public sealed class DesktopSetupService
             new CodexConfigEditor().ResetToOpenAi(File.Exists(configPath) ? File.ReadAllText(configPath) : string.Empty);
             codexEnvEditor.RemoveApiKey(File.Exists(envPath) ? File.ReadAllText(envPath) : string.Empty);
         }
-        catch (FormatException)
+        catch (FormatException error)
         {
-            throw new DesktopSetupException("Не удалось подготовить удаление настроек. Обратитесь за помощью.");
+            throw new DesktopSetupException("Не удалось подготовить удаление настроек. Обратитесь за помощью.", error);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -626,24 +692,37 @@ public sealed class DesktopSetupService
         EnsureDesktopClosedForLifecycle(DesktopLifecycleAction.FullCleanup);
         new CodexConfigurator(null, null, processChecker).ResetToOpenAi(paths.CodexHome);
         privateProfile.Remove();
-        if (logout)
+        if (!logout)
         {
-            EnsureDesktopClosedForLifecycle(DesktopLifecycleAction.FullCleanup);
-            LunaPrivateProfile.RejectLinks(Path.Combine(paths.CodexHome, "auth.json"));
-            var environment = new Dictionary<string, string>
-            {
-                ["CODEX_HOME"] = paths.CodexHome,
-                ["CODEX_API_KEY"] = "",
-                ["OPENAI_API_KEY"] = "",
-                ["CODEX_ACCESS_TOKEN"] = "",
-                ["CODEXLB_API_KEY"] = ""
-            };
-            var result = await processRunner.RunAsync(desktop!.CliPath, ["logout"], paths.WorkingDirectory, environment, TimeSpan.FromSeconds(60), cancellationToken);
-            if (result.ExitCode != 0)
-            {
-                throw new DesktopSetupException("Настройки очищены. Выход из аккаунта Desktop не завершён. Повторите полную очистку.");
-            }
+            return null;
         }
+
+        EnsureDesktopClosedForLifecycle(DesktopLifecycleAction.FullCleanup);
+        LunaPrivateProfile.RejectLinks(Path.Combine(paths.CodexHome, "auth.json"));
+        var environment = new Dictionary<string, string>
+        {
+            ["CODEX_HOME"] = paths.CodexHome,
+            ["CODEX_API_KEY"] = "",
+            ["OPENAI_API_KEY"] = "",
+            ["CODEX_ACCESS_TOKEN"] = "",
+            ["CODEXLB_API_KEY"] = ""
+        };
+        ProcessResult result;
+        try
+        {
+            result = await processRunner.RunAsync(desktop!.CliPath, ["logout"], paths.WorkingDirectory, environment, TimeSpan.FromSeconds(60), cancellationToken);
+        }
+        catch (Win32Exception error) when (error.NativeErrorCode == 5)
+        {
+            return new DesktopSetupException("Windows запретила запуск Codex CLI (код 5). Выйдите из аккаунта вручную через меню ChatGPT Desktop.", error);
+        }
+
+        if (result.ExitCode != 0)
+        {
+            throw new DesktopSetupException("Настройки очищены. Выход из аккаунта Desktop не завершён. Повторите полную очистку.", exitCode: result.ExitCode);
+        }
+
+        return null;
     }
 
     private async Task RemovePluginsAsync(DesktopInstallation? desktop, CancellationToken cancellationToken)
@@ -898,9 +977,9 @@ public sealed class DesktopSetupService
         {
             throw new DesktopSetupException(applyProvider ? "Не удалось сохранить настройки. Закройте ChatGPT Desktop и повторите сохранение." : "Не удалось установить плагин. Закройте ChatGPT Desktop и повторите установку.");
         }
-        catch
+        catch (Exception error)
         {
-            throw new DesktopSetupException("Не удалось проверить, закрыт ли ChatGPT Desktop. Повторите действие.");
+            throw new DesktopSetupException("Не удалось проверить, закрыт ли ChatGPT Desktop. Повторите действие.", error);
         }
     }
 
@@ -922,9 +1001,9 @@ public sealed class DesktopSetupService
             };
             throw new DesktopSetupException(message);
         }
-        catch
+        catch (Exception error)
         {
-            throw new DesktopSetupException("Не удалось проверить, закрыт ли ChatGPT Desktop. Повторите действие.");
+            throw new DesktopSetupException("Не удалось проверить, закрыт ли ChatGPT Desktop. Повторите действие.", error);
         }
     }
 
@@ -940,9 +1019,24 @@ public sealed class DesktopSetupService
         }
     }
 
-    private static string DescribeError(Exception error)
+    private static DesktopSetupResult WithLogoutWarning(DesktopSetupResult result, DesktopSetupResult? warning)
     {
-        return error switch
+        if (warning is null)
+        {
+            return result;
+        }
+
+        return result with
+        {
+            RequiresManualLogout = true,
+            Message = result.Message + "\n\n" + warning.Message,
+            DiagnosticReport = string.Join(Environment.NewLine, new[] { warning.DiagnosticReport, result.DiagnosticReport }.Where(report => !string.IsNullOrEmpty(report)))
+        };
+    }
+
+    private DesktopSetupResult Failure(Exception error, string? stage = null, [CallerMemberName] string operation = "")
+    {
+        var message = error switch
         {
             DesktopSetupException setupError => setupError.Message,
             OperationCanceledException => "Операция отменена или сервер не ответил вовремя. Повторите попытку.",
@@ -950,6 +1044,11 @@ public sealed class DesktopSetupService
             HttpRequestException => "Не удалось проверить подключение. Проверьте адрес, доступность сервера и повторите попытку.",
             UnauthorizedAccessException => "Нет доступа к файлам настройки. Проверьте права текущего пользователя и повторите действие.",
             _ => "Не удалось завершить настройку. Проверьте сохранённые данные. При необходимости обратитесь за помощью."
+        };
+
+        return new DesktopSetupResult(false, false, false, false, false, message)
+        {
+            DiagnosticReport = captureDiagnostics ? DesktopSetupDiagnostics.TryFormat(operation, stage, error) : null
         };
     }
 

@@ -10,7 +10,7 @@ $env:DOTNET_CLI_HOME = Join-Path $utilityRoot '.local/sdk-home'
 $env:NUGET_PACKAGES = Join-Path $utilityRoot '.local/nuget/packages'
 $env:NUGET_HTTP_CACHE_PATH = Join-Path $utilityRoot '.local/nuget/http-cache'
 $env:NUGET_SCRATCH = Join-Path $utilityRoot '.local/nuget/scratch'
-$version = '1.6.6'
+$version = '1.6.9'
 $executableName = 'CodexCustomProvider.exe'
 if (-not $OutputDirectory) {
     $OutputDirectory = Join-Path $utilityRoot "dist/codex-custom-provider-$version-win-x64"
@@ -47,7 +47,7 @@ try {
     }
 
     $publishRoot = Join-Path $workRoot 'gui'
-    dotnet publish (Join-Path $utilityRoot 'src/LunaDesktopSetup/LunaDesktopSetup.csproj') -c Release -r win-x64 --self-contained false -p:EnableCompressionInSingleFile=false "-p:SetupPayloadPath=$payloadArchive" "-p:Version=$version" -o $publishRoot
+    dotnet publish (Join-Path $utilityRoot 'src/LunaDesktopSetup/LunaDesktopSetup.csproj') -c Release -r win-x64 --self-contained false -p:EnableCompressionInSingleFile=false -p:DebugType=embedded "-p:SetupPayloadPath=$payloadArchive" "-p:Version=$version" -o $publishRoot
     if ($LASTEXITCODE -ne 0) {
         throw 'Unable to publish the desktop setup application.'
     }

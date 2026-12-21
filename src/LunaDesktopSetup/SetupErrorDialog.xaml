@@ -1,0 +1,28 @@
+<Window x:Class="LunaDesktopSetup.SetupErrorDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="CodexCustomProvider" Width="720" Height="460" MinWidth="420" MinHeight="280"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" ResizeMode="CanResize"
+        Background="#111416" Foreground="#F1F3F2" FontFamily="Segoe UI" FontSize="14">
+  <Grid Margin="20">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+    <TextBlock x:Name="Summary" TextWrapping="Wrap" Margin="0,0,0,12" />
+    <TextBox x:Name="Report" Grid.Row="1" IsReadOnly="True" TextWrapping="NoWrap"
+             Background="#1B2022" Foreground="#F1F3F2" BorderBrush="#465250" Padding="10"
+             FontFamily="Consolas" FontSize="13" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+             AutomationProperties.Name="Диагностика" />
+    <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="True">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <Button x:Name="CopyButton" Content="Скопировать диагностику" Padding="12,7" Margin="8,0" Click="CopyReport_Click"
+                Background="#7BDEBB" Foreground="#10271E" AutomationProperties.AutomationId="CopyDiagnostics" />
+        <Button Content="Закрыть" Padding="12,7" IsCancel="True" />
+      </StackPanel>
+      <TextBlock x:Name="CopyStatus" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="#A9B3B0"
+                 AutomationProperties.LiveSetting="Polite" />
+    </DockPanel>
+  </Grid>
+</Window>
