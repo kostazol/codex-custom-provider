@@ -18,6 +18,25 @@ public sealed class CodexConfigEditor
         return SelectOpenAi(text, false);
     }
 
+    public string EnableNativeUsage(string text, CodexLbConnection connection)
+    {
+        var bom = text.StartsWith('\uFEFF') ? "\uFEFF" : string.Empty;
+        var source = text[bom.Length..];
+        var document = Parse(source);
+        var config = Toml.ToModel(source);
+        string[] provider = ["model_providers", "codex-lb"];
+        if (Lookup(config, [.. provider, "base_url"]) is not string url ||
+            new CodexLbConnection(url).BaseUri != connection.BaseUri ||
+            Lookup(config, [.. provider, "env_key"]) is not "CODEXLB_API_KEY" ||
+            Lookup(config, [.. provider, "requires_openai_auth"]) is not false ||
+            Lookup(config, [.. provider, "usage_url"]) is { } usage && !Equals(usage, connection.MonthlyUsageUri.AbsoluteUri))
+        {
+            throw new FormatException("The saved provider changed or already specifies a usage endpoint.");
+        }
+
+        return bom + EditSettings(source, document, [([.. provider, "usage_url"], connection.NativeUsageUri.AbsoluteUri)], false);
+    }
+
     public string ActivateProvider(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
@@ -124,7 +143,7 @@ public sealed class CodexConfigEditor
             entries.AddRange(table.Items.Select(item => (Path: Path(table.Name).Concat(Path(item.Key)).ToArray(), Item: item)));
         }
 
-        string[][] owned = [["model"], ["model_provider"], ["model_reasoning_effort"], .. new[] { "name", "base_url", "model_catalog_url", "wire_api", "env_key", "supports_websockets", "requires_openai_auth" }.Select(key => new[] { "model_providers", "codex-lb", key })];
+        string[][] owned = [["model"], ["model_provider"], ["model_reasoning_effort"], .. new[] { "name", "base_url", "model_catalog_url", "usage_url", "wire_api", "env_key", "supports_websockets", "requires_openai_auth" }.Select(key => new[] { "model_providers", "codex-lb", key })];
         var edits = new List<(int Offset, int Length, string Text)>();
         foreach (var path in owned)
         {
@@ -297,9 +316,9 @@ public sealed class CodexConfigEditor
         return EditSettings(source, document, [(["features", feature], true)], false);
     }
 
-    public string Apply(string text, Uri endpoint, string? model = null, string? reasoningEffort = null, bool activate = true, bool? configureModelCatalog = null)
+    public string Apply(string text, Uri endpoint, string? model = null, string? reasoningEffort = null, bool activate = true, bool? configureModelCatalog = null, bool configureNativeUsage = false)
     {
-        return Process(text, endpoint, model, reasoningEffort, activate, false, configureModelCatalog);
+        return Process(text, endpoint, model, reasoningEffort, activate, false, configureModelCatalog, configureNativeUsage);
     }
 
     public void Validate(string text, Uri endpoint, string? model = null, string? reasoningEffort = null, bool activate = true)
@@ -307,7 +326,7 @@ public sealed class CodexConfigEditor
         Process(text, endpoint, model, reasoningEffort, activate, true);
     }
 
-    private static string Process(string text, Uri endpoint, string? model, string? reasoningEffort, bool activate, bool validate, bool? configureModelCatalog = null)
+    private static string Process(string text, Uri endpoint, string? model, string? reasoningEffort, bool activate, bool validate, bool? configureModelCatalog = null, bool configureNativeUsage = false)
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(endpoint);
@@ -344,7 +363,20 @@ public sealed class CodexConfigEditor
         desired.Add(([.. provider, "base_url"], baseUrl));
         var previous = Toml.ToModel(source);
         var previousCatalog = Lookup(previous, catalogPath);
-        var addressChanged = !Equals(Lookup(previous, [.. provider, "base_url"]), baseUrl);
+        var previousUrl = Lookup(previous, [.. provider, "base_url"]) as string;
+        var addressChanged = !Equals(previousUrl, baseUrl);
+        string[] usagePath = [.. provider, "usage_url"];
+        var previousUsage = Lookup(previous, usagePath);
+        if (previousUsage is not null && (previousUrl is null ||
+            (!Equals(previousUsage, new CodexLbConnection(previousUrl).NativeUsageUri.AbsoluteUri) &&
+             !Equals(previousUsage, new CodexLbConnection(previousUrl).MonthlyUsageUri.AbsoluteUri))))
+        {
+            throw new FormatException("Conflicting custom usage_url. Verify the gateway before sending credentials.");
+        }
+        if (configureNativeUsage || (addressChanged && previousUsage is not null))
+        {
+            desired.Add((usagePath, new CodexLbConnection(baseUrl).NativeUsageUri.AbsoluteUri));
+        }
         if (configureModelCatalog == false && addressChanged && previousCatalog is string { Length: > 0 })
         {
             source = CommentProviderCatalog(source, document);

@@ -1,4 +1,4 @@
-using System.Runtime.ExceptionServices;
+﻿using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -67,7 +67,7 @@ public sealed class MainWindowTests
             Assert.Equal("API-ключ ещё не сохранён", Control<TextBlock>(window, "KeyCredentialStatus").Text);
             Assert.False(Control<Button>(window, "StartTrayButton").IsEnabled);
             Assert.Equal(Visibility.Collapsed, Control<Button>(window, "StartTrayButton").Visibility);
-            Assert.True(Control<CheckBox>(window, "InstallTrayOption").IsChecked);
+            Assert.False(Control<CheckBox>(window, "InstallTrayOption").IsChecked);
             Assert.False(Control<CheckBox>(window, "TrayAutoStartOption").IsChecked);
             Assert.False(Control<Button>(window, "InstallTrayButton").IsEnabled);
             Assert.False(Control<Button>(window, "RemoveTrayButton").IsEnabled);
@@ -85,7 +85,7 @@ public sealed class MainWindowTests
             Assert.Equal("Установить провайдера", Control<Button>(window, "ApplyButton").Content);
             Assert.True(Control<Button>(window, "ApplyButton").IsEnabled);
             Assert.False(Control<Button>(window, "CancelChangesButton").IsEnabled);
-            Assert.True(Control<CheckBox>(window, "InstallPluginOption").IsChecked);
+            Assert.False(Control<CheckBox>(window, "InstallPluginOption").IsChecked);
             Assert.Equal(Visibility.Visible, Control<StackPanel>(window, "KeyEditor").Visibility);
             Assert.False(Directory.Exists(environment.Paths.CodexHome));
             Assert.Empty(environment.HttpHandler.Requests);
@@ -160,14 +160,14 @@ public sealed class MainWindowTests
             Assert.False(Control<Button>(window, "SaveKeyButton").IsEnabled);
             Control<PasswordBox>(window, "ApiKeyInput").Password = "synthetic-discarded-private-key";
             Assert.True(Control<Button>(window, "SaveKeyButton").IsEnabled);
-            Control<CheckBox>(window, "InstallPluginOption").IsChecked = false;
+            Control<CheckBox>(window, "InstallPluginOption").IsChecked = true;
             Click(window, "CancelChangesButton");
             Assert.Equal("https://previous.example.test", Control<TextBox>(window, "ServerAddress").Text);
             Assert.Equal(string.Empty, Control<PasswordBox>(window, "ApiKeyInput").Password);
             Assert.Equal(Visibility.Collapsed, Control<StackPanel>(window, "KeyEditor").Visibility);
             Assert.Equal(Visibility.Visible, Control<DockPanel>(window, "SavedKeyRow").Visibility);
             Assert.Equal(Visibility.Collapsed, Control<Button>(window, "SaveKeyButton").Visibility);
-            Assert.True(Control<CheckBox>(window, "InstallPluginOption").IsChecked);
+            Assert.False(Control<CheckBox>(window, "InstallPluginOption").IsChecked);
             Assert.True(Control<Button>(window, "ApplyButton").IsEnabled);
             Assert.False(Control<Button>(window, "CancelChangesButton").IsEnabled);
             Assert.Equal(requestsBeforePrivateCancel, environment.HttpHandler.Requests.Count);
@@ -237,11 +237,11 @@ public sealed class MainWindowTests
             window.Height = 780;
             window.UpdateLayout();
 
-            Control<CheckBox>(window, "InstallPluginOption").IsChecked = false;
+            Control<CheckBox>(window, "InstallPluginOption").IsChecked = true;
             Assert.False(Control<Button>(window, "ApplyButton").IsEnabled);
             Assert.True(Control<Button>(window, "CancelChangesButton").IsEnabled);
             Click(window, "CancelChangesButton");
-            Assert.True(Control<CheckBox>(window, "InstallPluginOption").IsChecked);
+            Assert.False(Control<CheckBox>(window, "InstallPluginOption").IsChecked);
             Assert.False(Control<Button>(window, "ApplyButton").IsEnabled);
             Assert.False(Control<Button>(window, "CancelChangesButton").IsEnabled);
 
@@ -260,13 +260,13 @@ public sealed class MainWindowTests
             Assert.True(Control<Button>(window, "CancelChangesButton").IsEnabled);
             Click(window, "ReplaceKeyButton");
             Control<PasswordBox>(window, "ApiKeyInput").Password = "synthetic-discarded-key";
-            Control<CheckBox>(window, "InstallPluginOption").IsChecked = false;
+            Control<CheckBox>(window, "InstallPluginOption").IsChecked = true;
             Click(window, "CancelChangesButton");
             Assert.Equal("https://previous.example.test", Control<TextBox>(window, "ServerAddress").Text);
             Assert.Equal(string.Empty, Control<PasswordBox>(window, "ApiKeyInput").Password);
             Assert.Equal(Visibility.Collapsed, Control<StackPanel>(window, "KeyEditor").Visibility);
             Assert.Equal(Visibility.Visible, Control<DockPanel>(window, "SavedKeyRow").Visibility);
-            Assert.True(Control<CheckBox>(window, "InstallPluginOption").IsChecked);
+            Assert.False(Control<CheckBox>(window, "InstallPluginOption").IsChecked);
             Assert.False(Control<Button>(window, "ApplyButton").IsEnabled);
             Assert.False(Control<Button>(window, "CancelChangesButton").IsEnabled);
             Assert.Equal(requestsBeforeCancel, environment.HttpHandler.Requests.Count);
@@ -593,7 +593,8 @@ public sealed class MainWindowTests
                 Control<TextBox>(initialWindow, "ServerAddress").Text = "https://initial-install.example.test";
                 Control<PasswordBox>(initialWindow, "ApiKeyInput").Password = "synthetic-initial-install-key";
                 Assert.Equal(Visibility.Collapsed, Control<Button>(initialWindow, "SaveKeyButton").Visibility);
-                Assert.True(Control<CheckBox>(initialWindow, "InstallPluginOption").IsChecked);
+                Assert.False(Control<CheckBox>(initialWindow, "InstallPluginOption").IsChecked);
+                Control<CheckBox>(initialWindow, "InstallPluginOption").IsChecked = true;
                 Click(initialWindow, "ApplyButton");
                 WaitUntil(initialWindow, () => Control<Button>(initialWindow, "VerifyButton").IsEnabled && File.Exists(Path.Combine(initialEnvironment.Paths.CodexHome, ".env")));
                 var config = Toml.ToModel(File.ReadAllText(Path.Combine(initialEnvironment.Paths.CodexHome, "config.toml")));
@@ -985,7 +986,7 @@ public sealed class MainWindowTests
                     Assert.Equal("Обновить плагин", Control<Button>(versionWindow, "InstallPluginButton").Content);
                     Assert.Equal(!current, Control<Button>(versionWindow, "InstallPluginButton").IsEnabled);
                     Assert.True(Control<Button>(versionWindow, "RemovePluginButton").IsEnabled);
-                    Control<CheckBox>(versionWindow, "InstallPluginOption").IsChecked = false;
+                    Control<CheckBox>(versionWindow, "InstallPluginOption").IsChecked = true;
                     Assert.Equal(!current, Control<Button>(versionWindow, "InstallPluginButton").IsEnabled);
                     var requestsBefore = versionEnvironment.HttpHandler.Requests.Count;
                     Click(versionWindow, "VerifyButton");

@@ -36,7 +36,7 @@ public sealed class CodexConfigurator
         return Path.GetFullPath(home);
     }
 
-    public void Configure(string? home, Uri endpoint, string apiKey, string? model = null, string? reasoningEffort = null, bool activate = true, bool? configureModelCatalog = null)
+    public void Configure(string? home, Uri endpoint, string apiKey, string? model = null, string? reasoningEffort = null, bool activate = true, bool? configureModelCatalog = null, bool configureNativeUsage = false)
     {
         diagnostics?.SetStage(DiagnosticStage.CodexPreflight);
         processChecker.EnsureStopped();
@@ -53,7 +53,7 @@ public sealed class CodexConfigurator
             diagnostics?.SetStage(DiagnosticStage.CodexConfigure, paths[1]);
             var env = ReadText(paths[1]);
             diagnostics?.SetStage(DiagnosticStage.CodexConfigure, paths[0]);
-            var nextConfig = (config with { Text = configEditor.Apply(config.Text, endpoint, model, reasoningEffort, activate, configureModelCatalog) }).GetBytes();
+            var nextConfig = (config with { Text = configEditor.Apply(config.Text, endpoint, model, reasoningEffort, activate, configureModelCatalog, configureNativeUsage) }).GetBytes();
             diagnostics?.SetStage(DiagnosticStage.CodexConfigure, paths[1]);
             var nextEnv = (env with { Text = envEditor.Apply(env.Text, apiKey) }).GetBytes();
             diagnostics?.SetStage(DiagnosticStage.CodexConfigure, paths[2]);
@@ -168,6 +168,11 @@ public sealed class CodexConfigurator
     public void ActivateProvider(string? home)
     {
         UpdateConfig(home, configEditor.ActivateProvider);
+    }
+
+    public void EnableNativeUsage(string? home, CodexLb.CodexLbConnection connection)
+    {
+        UpdateConfig(home, text => configEditor.EnableNativeUsage(text, connection));
     }
 
     public void UpdateModelCatalog(string? home, bool replaceLocalCatalog)

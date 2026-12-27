@@ -19,8 +19,10 @@ public partial class MainWindow : Window
     private bool busy;
     private bool reuseSavedKey;
     private bool keyReplacementRequested;
-    private bool savedInstallPluginOption = true;
-    private bool savedInstallTrayOption = true;
+    private string? verifiedBudgetServer;
+    private bool upgradeBudget;
+    private bool savedInstallPluginOption;
+    private bool savedInstallTrayOption;
     private bool savedTrayAutoStartOption;
 
     public MainWindow(DesktopSetupService desktopSetupService) : this(desktopSetupService, ProviderLimitsTrayLauncher.StartAsync)
@@ -72,6 +74,13 @@ public partial class MainWindow : Window
 
     private async void Apply_Click(object sender, RoutedEventArgs e)
     {
+        if (upgradeBudget)
+        {
+            await RunOperationAsync((request, token) => desktopSetupService.ApplyAsync(request with { NativeUsageOnly = true }, token),
+                "Подключаем лимит в /status…", false);
+            return;
+        }
+
         var progressMessage = state?.Provider.IsConfigured == true ? "Сохраняем настройки провайдера…" : "Устанавливаем провайдера…";
         await RunOperationAsync(async (request, token) =>
         {
@@ -357,6 +366,7 @@ public partial class MainWindow : Window
 
             ShowStatus("Проверяем состояние ChatGPT Desktop…", true);
             state = await desktopSetupService.DetectAsync(cancellationTokenSource.Token);
+            verifiedBudgetServer = result.NativeUsageAvailable && request.ReuseSavedKey ? request.BaseUrl : null;
             RenderState(result.Success && providerSavedOnSuccess);
             ShowStatus(result.Message, result.Success && !result.RequiresManualLogout, result.DiagnosticReport);
         }
@@ -512,15 +522,17 @@ public partial class MainWindow : Window
         var isConfigured = state?.Provider.IsConfigured == true;
         var isActive = state?.Provider.IsActive == true;
         var hasAddressChanges = !SameServer(ServerAddress.Text, GetSavedServerAddress());
-        var needsSave = !isConfigured || hasAddressChanges;
+        upgradeBudget = isConfigured && !hasAddressChanges && !keyReplacementRequested && state!.Provider.HasSavedKey &&
+            !state.Provider.HasNativeUsage && verifiedBudgetServer is not null && SameServer(verifiedBudgetServer, ServerAddress.Text);
+        var needsSave = !isConfigured || hasAddressChanges || upgradeBudget;
         var needsCatalog = state?.Provider.NeedsCatalogUpgrade == true;
         UpdateModelCatalogButton.Visibility = needsCatalog ? Visibility.Visible : Visibility.Collapsed;
         UpdateModelCatalogButton.IsEnabled = canAct && needsCatalog && !hasAddressChanges;
         var usesLocalCatalog = state?.Provider.HasLocalCatalogOverride == true;
         UpdateModelCatalogButton.ToolTip = usesLocalCatalog ? "Отключить локальный файл каталога в пользовательском конфиге и получать модели с сервера провайдера." : "Настроить получение списка моделей с сохранённого сервера.";
-        ApplyButton.Content = isConfigured ? "Сохранить изменения" : "Установить провайдера";
+        ApplyButton.Content = upgradeBudget ? "Включить лимит в /status" : isConfigured ? "Сохранить изменения" : "Установить провайдера";
         ApplyButton.IsEnabled = canAct && needsSave;
-        ApplyButton.ToolTip = needsSave ? "Применить адрес, ключ и выбранные компоненты лимитов." : "Адрес сервера уже сохранён.";
+        ApplyButton.ToolTip = upgradeBudget ? "Добавить только адрес проверки лимита в настройки провайдера." : needsSave ? "Применить адрес, ключ и выбранные компоненты лимитов." : "Адрес сервера уже сохранён.";
         SaveKeyButton.IsEnabled = canAct && keyReplacementRequested && ApiKeyInput.Password.Length > 0;
         CancelChangesButton.IsEnabled = canAct && hasEdits;
         CancelChangesButton.ToolTip = hasEdits ? "Восстановить сохранённые настройки." : "Изменений для отмены нет.";

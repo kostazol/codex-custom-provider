@@ -169,6 +169,23 @@ public sealed class DesktopSetupService
         };
     }
 
+    private static string DescribeNativeUsage(NativeUsage? usage)
+    {
+        if (usage is null)
+        {
+            return "Нет доступного лимита для /status.";
+        }
+
+        if (usage.RemainingPercent is not { } left)
+        {
+            return "В /status доступен месячный бюджет ключа в USD.";
+        }
+
+        var source = usage.Source switch { "account" => "аккаунт", "pool" => "пул аккаунтов", _ => "ключ" };
+        var window = usage.Window switch { "5h" => "5 ч", "daily" => "24 ч", "monthly" => "30 дней", _ => "7 дней" };
+        return $"В /status — {source}, {window}, осталось {decimal.Round(left, 0, MidpointRounding.ToEven)}%. Шкала $100 условная. Учитывайте процент и дату сброса.";
+    }
+
     public async Task<DesktopSetupResult> VerifyAsync(DesktopSetupRequest request, CancellationToken cancellationToken)
     {
         try
@@ -177,12 +194,14 @@ public sealed class DesktopSetupService
             var apiKey = ResolveKey(request);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(20));
-            await codexLbClient.GetUsageAsync(connection.BaseUri, apiKey, timeout.Token);
+            var usage = await codexLbClient.GetUsageAsync(connection.BaseUri, apiKey, timeout.Token);
             try
             {
                 var models = await codexLbClient.GetVisibleCodexModelsAsync(connection, apiKey, timeout.Token);
                 var astra = models.Contains("gpt-6.3-astra") ? "GPT-6.3 Astra доступна в каталоге." : "В каталоге для этого ключа GPT-6.3 Astra отсутствует среди доступных моделей.";
-                return new DesktopSetupResult(true, false, false, false, true, $"Подключение проверено. Доступных моделей Codex: {models.Count}. {astra}");
+                var native = await codexLbClient.ReadNativeUsageAsync(connection, apiKey, usage, cancellationToken);
+                var status = DescribeNativeUsage(native);
+                return new DesktopSetupResult(true, false, false, false, true, $"Подключение проверено. Доступных моделей Codex: {models.Count}. {astra} {status}") { NativeUsageAvailable = native is not null };
             }
             catch (Exception error) when (IsCatalogError(error, cancellationToken))
             {
@@ -551,8 +570,24 @@ public sealed class DesktopSetupService
             pluginPackage.CleanupUnusedPackages();
             stage = "VerifyConnection";
             var apiKey = ResolveKey(request);
-            await VerifyConnectionAsync(connection, apiKey, cancellationToken);
+            var usage = await VerifyConnectionAsync(connection, apiKey, cancellationToken);
+            var reading = applyProvider ? await codexLbClient.ReadNativeUsageAsync(connection, apiKey, usage, cancellationToken) : null;
+            var native = reading is not null;
             verified = true;
+            if (applyProvider && request.NativeUsageOnly)
+            {
+                if (!native || !request.ReuseSavedKey || ReadMainKey() != apiKey)
+                {
+                    return new DesktopSetupResult(false, false, false, false, true, "Для сохранённого ключа не удалось подтвердить остаток для /status. Настройки не изменены.");
+                }
+
+                stage = "WriteProvider";
+                EnsureDesktopClosed(true);
+                cancellationToken.ThrowIfCancellationRequested();
+                new CodexConfigurator(null, null, processChecker).EnableNativeUsage(paths.CodexHome, connection);
+                return new DesktopSetupResult(true, true, false, false, true, "Лимит подключён. " + DescribeNativeUsage(reading));
+            }
+
             stage = "ValidateTargets";
             var installPlugin = !applyProvider || request.InstallPlugin;
             var syncProfile = installPlugin || (applyProvider && request.InstallTray) || Directory.Exists(paths.PrivateProfileHome);
@@ -583,7 +618,7 @@ public sealed class DesktopSetupService
 
                 stage = "WriteProvider";
                 cancellationToken.ThrowIfCancellationRequested();
-                new CodexConfigurator(null, null, processChecker).Configure(paths.CodexHome, connection.CodexBaseUri, apiKey, activate: request.ActivateProvider, configureModelCatalog: !usesBundledCatalog);
+                new CodexConfigurator(null, null, processChecker).Configure(paths.CodexHome, connection.CodexBaseUri, apiKey, activate: request.ActivateProvider, configureModelCatalog: !usesBundledCatalog, configureNativeUsage: native);
                 providerApplied = true;
             }
 
@@ -612,6 +647,11 @@ public sealed class DesktopSetupService
             if (applyProvider && pluginInstalled)
             {
                 message = "Настройки провайдера сохранены, плагин лимитов установлен. Запустите Desktop для применения настроек.";
+            }
+
+            if (native)
+            {
+                message += " " + DescribeNativeUsage(reading);
             }
 
             if (usesBundledCatalog)
@@ -971,11 +1011,11 @@ public sealed class DesktopSetupService
         return config.TryGetValue("plugins", out var value) && value is TomlTable plugins ? plugins.Keys : [];
     }
 
-    private async Task VerifyConnectionAsync(CodexLbConnection connection, string apiKey, CancellationToken cancellationToken)
+    private async Task<CodexLbUsage> VerifyConnectionAsync(CodexLbConnection connection, string apiKey, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(20));
-        await codexLbClient.GetUsageAsync(connection.BaseUri, apiKey, timeout.Token);
+        return await codexLbClient.GetUsageAsync(connection.BaseUri, apiKey, timeout.Token);
     }
 
     private async Task EnsureCatalogUsableAsync(CodexLbConnection connection, string apiKey, CancellationToken cancellationToken)
@@ -1016,6 +1056,8 @@ public sealed class DesktopSetupService
         {
             HasLocalCatalogOverride = hasLocalCatalog,
             HasManagedCatalogUrl = hasManagedCatalog,
+            HasNativeUsage = connection is not null && provider?.TryGetValue("usage_url", out var usageUrl) == true &&
+                Equals(usageUrl, connection.NativeUsageUri.AbsoluteUri),
             NeedsCatalogUpgrade = connection is not null &&
                 (string.IsNullOrWhiteSpace(catalogUrl) || hasManagedCatalog && !hasLocalCatalog && !discoveryEnabled)
         };

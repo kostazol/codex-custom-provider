@@ -124,7 +124,8 @@
               </StackPanel>
               <Button x:Name="SaveKeyButton" Grid.Column="1" Content="Сохранить ключ" Click="SaveKey_Click" VerticalAlignment="Top" Margin="12,0,0,0" Visibility="Collapsed" ToolTip="Сохранить новый ключ для указанного сервера." AutomationProperties.AutomationId="SaveKey" />
             </Grid>
-            <Grid Margin="0,25,0,0">
+            <TextBlock Text="Для лимитов за 5 ч, неделю, токенов и квот аккаунтов /status показывает процент на условной шкале $100. Подпись «за месяц» задаёт Desktop." Style="{StaticResource MutedText}" Margin="0,12,0,0" />
+            <Grid Margin="0,16,0,0">
               <Grid.Resources>
                 <DataTemplate x:Key="ActionButtonContent">
                   <TextBlock Text="{Binding}" TextWrapping="Wrap" TextAlignment="Center" />
@@ -155,7 +156,7 @@
             <TextBlock x:Name="PluginHeading" Text="Плагин Custom Provider Limits" FontSize="19" FontWeight="SemiBold" AutomationProperties.AutomationId="PluginHeading" />
             <TextBlock x:Name="PluginStatus" Text="Проверяем установку…" FontWeight="SemiBold" Margin="0,20,0,0" AutomationProperties.AutomationId="PluginStatus" />
             <TextBlock x:Name="AvailablePluginVersion" Style="{StaticResource MutedText}" Margin="0,7,0,0" Visibility="Collapsed" AutomationProperties.AutomationId="AvailablePluginVersion" />
-            <CheckBox x:Name="InstallPluginOption" IsChecked="True" Margin="0,20,0,0" Checked="Settings_Changed" Unchecked="Settings_Changed" AutomationProperties.AutomationId="InstallPluginOption">
+            <CheckBox x:Name="InstallPluginOption" IsChecked="False" Margin="0,20,0,0" Checked="Settings_Changed" Unchecked="Settings_Changed" AutomationProperties.AutomationId="InstallPluginOption">
               <TextBlock Text="Установить вместе с провайдером" TextWrapping="Wrap" Margin="6,0,0,0" MaxWidth="220" />
             </CheckBox>
             <WrapPanel Margin="0,19,0,0">
@@ -169,7 +170,7 @@
             <TextBlock Text="Индикатор лимитов в трее" FontSize="19" FontWeight="SemiBold" />
             <TextBlock x:Name="TrayStatus" FontWeight="SemiBold" Margin="0,20,0,0" AutomationProperties.AutomationId="TrayStatus" />
             <CheckBox x:Name="TrayAutoStartOption" IsChecked="False" Content="Автозапуск" Margin="0,18,0,0" Checked="TrayAutoStart_Changed" Unchecked="TrayAutoStart_Changed" AutomationProperties.AutomationId="TrayAutoStart" />
-            <CheckBox x:Name="InstallTrayOption" IsChecked="True" Margin="0,18,0,0" Checked="Settings_Changed" Unchecked="Settings_Changed" AutomationProperties.AutomationId="InstallTrayOption">
+            <CheckBox x:Name="InstallTrayOption" IsChecked="False" Margin="0,18,0,0" Checked="Settings_Changed" Unchecked="Settings_Changed" AutomationProperties.AutomationId="InstallTrayOption">
               <TextBlock Text="Установить вместе с провайдером" TextWrapping="Wrap" Margin="6,0,0,0" MaxWidth="220" />
             </CheckBox>
             <WrapPanel Margin="0,19,0,0">

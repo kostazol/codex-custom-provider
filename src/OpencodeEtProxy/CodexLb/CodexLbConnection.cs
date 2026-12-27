@@ -40,6 +40,8 @@ public sealed class CodexLbConnection
     public Uri BaseUri { get; }
     public Uri OpenAiBaseUri { get; }
     public Uri CodexBaseUri { get; }
+    public Uri NativeUsageUri => new(OpenAiBaseUri, "usage/me?display=percent");
+    public Uri MonthlyUsageUri => new(OpenAiBaseUri, "usage/me");
     public Uri CodexModelsUri => GetCodexModelsUri(CodexBaseUri);
 
     internal static Uri GetCodexModelsUri(Uri codexBaseUri) => new(codexBaseUri.AbsoluteUri.TrimEnd('/') + "/models");

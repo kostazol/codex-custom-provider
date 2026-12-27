@@ -12,6 +12,10 @@ internal sealed class TestHttpHandler : HttpMessageHandler
     }
 
     public HttpStatusCode StatusCode { get; set; }
+    public string UsageResponse { get; set; } = """{"limits":[]}""";
+    public bool ScopedUsage { get; set; }
+    public string NativeResponse { get; set; } = "{}";
+    public HttpStatusCode NativeStatus { get; set; } = HttpStatusCode.OK;
     public HttpStatusCode CatalogStatusCode { get; set; } = HttpStatusCode.OK;
     public string CatalogResponse { get; set; } = """{"models":[{"slug":"gpt-6.3-astra","visibility":"list","supported_in_api":true}]}""";
 
@@ -26,9 +30,15 @@ internal sealed class TestHttpHandler : HttpMessageHandler
         Requests.Enqueue(uri);
         Keys.Enqueue(request.Headers.Authorization?.Parameter);
         var catalog = uri.AbsolutePath.EndsWith("/backend-api/codex/models", StringComparison.Ordinal);
-        return Task.FromResult(new HttpResponseMessage(catalog ? CatalogStatusCode : StatusCode)
+        var native = uri.AbsolutePath.EndsWith("/v1/usage/me", StringComparison.Ordinal);
+        var response = new HttpResponseMessage(catalog ? CatalogStatusCode : native ? NativeStatus : StatusCode)
         {
-            Content = new StringContent(catalog ? CatalogResponse : "{\"limits\":[]}", Encoding.UTF8, "application/json")
-        });
+            Content = new StringContent(catalog ? CatalogResponse : native ? NativeResponse : UsageResponse, Encoding.UTF8, "application/json")
+        };
+        if (ScopedUsage && !native && !catalog)
+        {
+            response.Headers.Add("X-Codex-LB-Desktop-Usage", "scoped-v1");
+        }
+        return Task.FromResult(response);
     }
 }

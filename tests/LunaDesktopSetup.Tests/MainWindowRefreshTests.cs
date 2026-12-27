@@ -371,12 +371,58 @@ public sealed class MainWindowRefreshTests
                 Assert.Equal(verify.ActualWidth, toggle.ActualWidth, 2);
                 Assert.Equal(apply.ActualWidth, update.ActualWidth, 2);
                 Assert.Equal(toggle.TranslatePoint(new Point(), window).Y, update.TranslatePoint(new Point(), window).Y, 2);
-                Assert.Equal(true, ((CheckBox)window.FindName("InstallPluginOption")).IsChecked);
+                Assert.Equal(false, ((CheckBox)window.FindName("InstallPluginOption")).IsChecked);
                 update.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 await WaitUntilAsync(() => update.Visibility == Visibility.Collapsed);
                 Assert.Contains("Каталог моделей настроен", ((TextBlock)window.FindName("OperationStatus")).Text);
                 Assert.Empty(messageBoxProbe.Dialogs);
                 Assert.Empty(environment.ProcessRunner.Calls);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public void ExistingProviderCanEnableStatusAfterCheckingTheSavedKey()
+    {
+        RunOnDispatcher(async () =>
+        {
+            using var environment = new SetupTestEnvironment();
+            environment.WriteProvider("https://provider.example.test", "synthetic-key");
+            environment.HttpHandler.UsageResponse = """{"limits":[{"limit_type":"cost_usd","source":"api_key_limit","limit_window":"monthly"}]}""";
+            environment.HttpHandler.NativeResponse = """{"reached":false,"usage_periods":[{"period":"month","period_start":1,"period_end":2,"current_usage_amount":{"amount":"4.00","unit":"usd"},"effective_usage_limit":{"amount":"20.00","unit":"usd"}}]}""";
+            var configPath = Path.Combine(environment.Paths.CodexHome, "config.toml");
+            var keyPath = Path.Combine(environment.Paths.CodexHome, ".env");
+            var before = File.ReadAllLines(configPath);
+            var key = File.ReadAllBytes(keyPath);
+            var window = new MainWindow(environment.CreateService(), _ => Task.CompletedTask)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual, ShowActivated = false, ShowInTaskbar = false,
+                Left = -10000, Top = -10000
+            };
+            using var messageBoxProbe = new NativeMessageBoxProbe(window);
+            try
+            {
+                window.Show();
+                var apply = (Button)window.FindName("ApplyButton");
+                var verify = (Button)window.FindName("VerifyButton");
+                await WaitUntilAsync(() => verify.IsEnabled);
+                Assert.False(apply.IsEnabled);
+                verify.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await WaitUntilAsync(() => apply.IsEnabled);
+                Assert.Equal("Включить лимит в /status", apply.Content);
+                Assert.Equal(before, File.ReadAllLines(configPath));
+                apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await WaitUntilAsync(() => verify.IsEnabled && !apply.IsEnabled);
+                var after = File.ReadAllLines(configPath);
+                Assert.Contains("usage_url = \"https://provider.example.test/v1/usage/me?display=percent\"", after);
+                Assert.Equal(before, after.Where(line => !line.StartsWith("usage_url", StringComparison.Ordinal)));
+                Assert.Equal(key, File.ReadAllBytes(keyPath));
+                Assert.Empty(environment.ProcessRunner.Calls);
+                Assert.Empty(messageBoxProbe.Dialogs);
             }
             finally
             {
